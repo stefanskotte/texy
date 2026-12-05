@@ -3,7 +3,7 @@
 > *Texy — because it is.*
 
 Date: 2026-12-05
-Status: Draft, pending approval (builder check done)
+Status: Approved 2026-12-05
 
 ## 1. Intent
 
@@ -27,7 +27,7 @@ What sets it apart is a built-in **agent bar**. The user types an instruction in
 - Syntax highlighting, language servers, autocomplete.
 - Plugins or a scripting API.
 - Split panes and multiple windows. One main window is enough for v1, though the architecture should not rule out more windows later.
-- A settings UI. Settings live in JSON files, like Sublime.
+- A command palette. Not planned as a primary way to work; everyday actions (find, replace, tabs, save) use classic menus and shortcuts.
 - Windows or Linux support.
 - Sync, cloud, collaboration.
 
@@ -68,7 +68,7 @@ What sets it apart is a built-in **agent bar**. The user types an instruction in
   - **EditorContainer**: holds one `NSScrollView` + `NSTextView` per *open* tab. Inactive tabs keep their `NSTextStorage` but can drop their view or layout manager when memory is under pressure (builder's call).
   - **AgentBar**: hidden by default, slides in above or below the editor (see 7.6).
   - **StatusBar** (thin): line:column, selection length, encoding, line endings, agent status. Clicking encoding or line endings opens a menu to change them.
-- Native **find/replace** via `NSTextView`'s find bar (`usesFindBar = true`, incremental search on).
+- **Classic find/replace**, like any standard Mac app, via `NSTextView`'s find bar (`usesFindBar = true`, incremental search on): ⌘F Find, ⌥⌘F Find & Replace, ⌘G / ⇧⌘G Find Next/Previous, ⌘E Use Selection for Find, ⌘J Jump to Selection, all in the Edit → Find menu and all rebindable. Regex and case toggles in the bar.
 - **Line numbers** in a custom ruler view that only draws visible lines.
 - Defaults: monospaced system font (`SF Mono`), size configurable; soft wrap **off** by default and toggleable; **no** automatic substitutions (smart quotes, dashes, spelling autocorrect, text replacement all off).
 
@@ -142,12 +142,25 @@ Supported list in v1: **every encoding Foundation supports** (`CFStringGetListOf
 - Every user-facing action is a **named command** in a central `CommandRegistry` (`tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.goto.1…9`, `file.open`, `file.save`, `file.saveAs`, `file.reopenWithEncoding`, `view.toggleWrap`, `view.fontBigger`, `view.fontSmaller`, `line.duplicate`, `line.delete`, `line.moveUp/Down`, `agent.open`, `agent.cancel`, `agent.repeatLast`, …). Menus are built from the same registry, so menu shortcuts always show the current binding.
 - User bindings **override** the defaults that ship with the app; `"command": null` removes a default binding.
 - Each command has a human-readable title (used for menus now, and a command palette later).
-- A **command palette** (⌘⇧P) is **out of scope for v1** *(my call)*; the registry is designed so it can be added without changes.
+- No command palette in v1 (user decision): fast work goes through classic menus and shortcuts. The registry keeps titles so one could be added later without changes.
 - Chords (`cmd+k cmd+u`) are **out of scope for v1** (builder's call); single combinations only.
 - Watch both files with a `DispatchSource` file watcher; reload on save; if a JSON file is invalid, keep the last good config and show the parse error in the status bar.
-- A menu item **Texy → Settings / Key Bindings** opens the file as a tab in Texy itself.
+- The Settings window (7.5b) is the main way to edit both; **Open settings.json / keybindings.json** menu items also open the raw files as tabs in Texy.
 
 `settings.json` keys (v1): `fontName`, `fontSize`, `tabSize`, `insertSpaces`, `wordWrap`, `showLineNumbers`, `fallbackEncoding`, `defaultEncoding` (for new files, default UTF-8), `defaultLineEnding` (LF), `theme` (`"system" | "light" | "dark"`), `agent.model`, `agent.maxTokens`, `agent.systemPromptExtra`.
+
+### 7.5b Settings window
+
+A proper **Settings window** (Texy → Settings…, ⌘,) manages everything. The JSON files stay the single source of truth: the window reads them and writes them, and hand edits to the files show up in the window. Built in AppKit (`NSTabViewController`, toolbar style), **created lazily on first open, never in the launch path**.
+
+Panes:
+
+- **General:** reopen session on launch (on by default), default encoding and line ending for new files, fallback encoding.
+- **Editor:** font and size (font panel), tab size, spaces vs tabs, word wrap, line numbers.
+- **Themes:** System / Light / Dark, plus a small set of built-in color themes (background, text, selection, caret, line-number colors) with a live preview. Themes are JSON files in `~/Library/Application Support/Texy/themes/` so users can add their own. Switching theme applies immediately to all tabs.
+- **Key Bindings:** a searchable table of every command (title, current shortcut, default). Click a row and press keys to record a new shortcut; conflicts are flagged and you can reassign or cancel. "Reset to default" per row and for all. Writes `keybindings.json` (only the differences from defaults).
+- **Agent:** provider (Claude only in v1), API key field (shows only that a key is stored, with Replace / Remove; reads and writes the Keychain, never the JSON), "Test connection" button, model picker, optional extra system prompt.
+- **Updates:** "Automatically check for updates" toggle, "Automatically download and install" toggle, "Check Now" button, current version and last-check time. These drive Sparkle's settings.
 
 ### 7.6 Agent bar
 
@@ -221,7 +234,10 @@ Self-distributed, notarized, **not sandboxed**: the same setup as the user's oth
 - **XcodeGen** `project.yml` → `Texy.xcodeproj`. Bundle ID **`dk.enhance-it.texy`**, deployment target macOS 14.0, team `3WT5WSV6B5`, manual signing, hardened runtime on, dead code stripping on. Debug builds are ad-hoc signed (`-`); Release is signed with the Developer ID Application identity and `--timestamp`.
 - **Entitlements:** `com.apple.security.app-sandbox = false`. Outbound network needs no entitlement outside the sandbox. Keychain access is via the login keychain, with no keychain-access-groups needed.
 - **`scripts/release.sh`** (modeled on Marky's): xcodegen → Release build → sign inside-out → verify (Developer ID, hardened runtime, timestamp, no `get-task-allow`) → notarize with `notarytool` using keychain profile `minibro-notary` (override with `NOTARY_PROFILE`) → staple → Gatekeeper check → DMG `build/release/Texy-<version>.dmg`, itself signed, notarized and stapled. Flags `--install`, `--skip-notarize`.
-- **Updates via Sparkle 2** with an `appcast.xml` on GitHub, and `scripts/publish-release.sh` modeled on Marky's (EdDSA key in the login Keychain, account `texy`). *(My call, matching the other apps.)* **Startup rule:** Sparkle's updater is created *after* the first frame, never in the launch path.
+- **Updates via Sparkle 2** with an `appcast.xml` on GitHub, and `scripts/publish-release.sh` modeled on Marky's (EdDSA key in the login Keychain, account `texy`). User-approved, on the condition that **load time is unaffected**:
+  - The updater (`SPUStandardUpdaterController` or equivalent) is created only *after* the first frame has been drawn and the session restored, from a low-priority deferred task (for example a couple of seconds after launch).
+  - The startup signpost must show no measurable cost from Sparkle. If simply linking `Sparkle.framework` shows up in dyld time (more than ~5 ms), load it lazily at runtime (`Bundle(path:).load()` + `NSClassFromString`) instead of linking it at launch.
+  - The update check itself never blocks the UI and never shows anything at launch except Sparkle's own non-modal prompt when an update exists.
 - `MARKETING_VERSION` starts at `0.1.0`; `CURRENT_PROJECT_VERSION` = `$(MARKETING_VERSION)` (Sparkle compares it).
 - App icon and the slogan in the About panel: "Texy — because it is."
 

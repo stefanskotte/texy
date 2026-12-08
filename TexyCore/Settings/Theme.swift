@@ -66,14 +66,13 @@ public enum ThemeLibrary {
     ]
 
     /// Built-ins plus valid `*.json` themes in `dir`; a user theme replaces a built-in of the same name.
+    /// A file over `maxBytes` is skipped unread.
     public static func load(from dir: URL) -> [Theme] {
         var result = builtIn
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for file in files.filter({ $0.pathExtension.lowercased() == "json" })
             .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard let data = try? Data(contentsOf: file),
-                  let theme = try? JSONDecoder().decode(Theme.self, from: data),
-                  theme.hasValidColors, !theme.name.isEmpty else { continue }
+            guard !isTooLarge(file), let data = try? Data(contentsOf: file), let theme = decode(data) else { continue }
             if let i = result.firstIndex(where: { $0.name == theme.name }) {
                 result[i] = theme
             } else {
@@ -81,6 +80,51 @@ public enum ThemeLibrary {
             }
         }
         return result
+    }
+
+    /// Theme files are refused unread over this size, like settings.json (`ConfigFile`).
+    public static var maxBytes: Int { ConfigFile<Settings>.defaultMaxBytes }
+
+    public enum SelectedTheme: Equatable, Sendable {
+        case found(Theme)
+        /// `<name>.json` doesn't exist, isn't a valid theme or holds another one: the full library
+        /// (`load`, after the first frame) may still have the theme under another file name.
+        case notFound
+        /// `<name>.json` is too large and wasn't read: use the default theme and show this message.
+        case refused(String)
+    }
+
+    /// The file a theme is looked for in before the first frame: its name, with `/` and `:` (which
+    /// a file name can't hold) as `-`.
+    public static func fileName(for name: String) -> String {
+        name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + ".json"
+    }
+
+    /// The selected user theme at launch: reads `themes/<name>.json` only (never the whole folder),
+    /// with the 1 MB guard. `read` is the file read (tests record it).
+    public static func loadSelected(named name: String, from dir: URL,
+                                    read: (URL) throws -> Data = { try Data(contentsOf: $0) }) -> SelectedTheme {
+        let file = dir.appending(path: fileName(for: name))
+        if isTooLarge(file) {
+            let limit = ByteCountFormatter.string(fromByteCount: Int64(maxBytes), countStyle: .file)
+            return .refused("themes/\(file.lastPathComponent): \(ConfigFile<Settings>.tooLargeMessage) "
+                + "(over \(limit)), so it wasn’t read.")
+        }
+        guard let data = try? read(file), let theme = decode(data), theme.name == name else { return .notFound }
+        return .found(theme)
+    }
+
+    /// The size of the file a symlink points to, as `ConfigFile` checks it.
+    private static func isTooLarge(_ file: URL) -> Bool {
+        let path = file.resolvingSymlinksInPath().path
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int else { return false }
+        return size > maxBytes
+    }
+
+    private static func decode(_ data: Data) -> Theme? {
+        guard let theme = try? JSONDecoder().decode(Theme.self, from: data), theme.hasValidColors,
+              !theme.name.isEmpty else { return nil }
+        return theme
     }
 
     /// "system" (or an unknown name) maps to Texy Light/Dark.

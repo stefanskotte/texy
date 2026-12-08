@@ -75,4 +75,69 @@ import Foundation
         let dir = URL(filePath: "/nonexistent-\(UUID().uuidString)")
         #expect(ThemeLibrary.load(from: dir) == ThemeLibrary.builtIn)
     }
+
+    // MARK: The selected theme at launch (one file, before the first frame)
+
+    private func mine(_ name: String = "Mine") -> Theme {
+        var theme = ThemeLibrary.builtIn[1]
+        theme.name = name
+        theme.background = "#101010"
+        return theme
+    }
+
+    /// Only `themes/<name>.json` is read; the other files in the folder are never touched.
+    @Test func selectedThemeReadsOnlyItsOwnFile() throws {
+        let dir = try TempDir.make()
+        try JSONEncoder().encode(mine()).write(to: dir.appending(path: "Mine.json"))
+        try JSONEncoder().encode(mine("Other")).write(to: dir.appending(path: "Other.json"))
+        try Data("not json".utf8).write(to: dir.appending(path: "bad.json"))
+        var read: [String] = []
+        let result = ThemeLibrary.loadSelected(named: "Mine", from: dir) { url in
+            read.append(url.lastPathComponent)
+            return try Data(contentsOf: url)
+        }
+        #expect(result == .found(mine()))
+        #expect(read == ["Mine.json"])
+    }
+
+    /// No `<name>.json`, or one that holds another theme or isn't valid: the full library (read after
+    /// the first frame) may still have it under another file name.
+    @Test func selectedThemeNotInItsOwnFile() throws {
+        let dir = try TempDir.make()
+        #expect(ThemeLibrary.loadSelected(named: "Mine", from: dir) == .notFound)
+        try JSONEncoder().encode(mine("Other")).write(to: dir.appending(path: "Mine.json"))
+        #expect(ThemeLibrary.loadSelected(named: "Mine", from: dir) == .notFound)
+        try Data("not json".utf8).write(to: dir.appending(path: "Mine.json"))
+        #expect(ThemeLibrary.loadSelected(named: "Mine", from: dir) == .notFound)
+        #expect(ThemeLibrary.loadSelected(named: "Mine", from: URL(filePath: "/nonexistent-\(UUID().uuidString)")) == .notFound)
+    }
+
+    /// A theme file over 1 MB (the settings.json limit) is refused unread: the default theme is used
+    /// and the user is told why. The full library skips it too.
+    @Test func oversizedSelectedThemeFallsBackToDefault() throws {
+        let dir = try TempDir.make()
+        let big = Data(String(repeating: " ", count: ConfigFile<Settings>.defaultMaxBytes + 1).utf8)
+        try big.write(to: dir.appending(path: "Mine.json"))
+        var read: [URL] = []
+        let result = ThemeLibrary.loadSelected(named: "Mine", from: dir) { url in
+            read.append(url)
+            return try Data(contentsOf: url)
+        }
+        #expect(result == .refused("themes/Mine.json: The file is too large (over 1 MB), so it wasn’t read."))
+        #expect(read.isEmpty)
+        guard case .refused = result else { return }
+        #expect(ThemeLibrary.resolve(name: "Mine", systemIsDark: true, available: ThemeLibrary.builtIn).name == "Texy Dark")
+        #expect(!ThemeLibrary.load(from: dir).contains { $0.name == "Mine" })
+        // Exactly 1 MB is still read.
+        var padded = try JSONEncoder().encode(mine())
+        padded.append(Data(String(repeating: " ", count: ConfigFile<Settings>.defaultMaxBytes - padded.count).utf8))
+        try padded.write(to: dir.appending(path: "Mine.json"))
+        #expect(ThemeLibrary.loadSelected(named: "Mine", from: dir) == .found(mine()))
+    }
+
+    /// A theme name with a slash or colon maps to a file name it can have.
+    @Test func selectedThemeFileName() {
+        #expect(ThemeLibrary.fileName(for: "Mine") == "Mine.json")
+        #expect(ThemeLibrary.fileName(for: "A/B: C") == "A-B- C.json")
+    }
 }

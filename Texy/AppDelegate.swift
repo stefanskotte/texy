@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var configWatcher: ConfigWatcher?
     private var reportedKeymapProblem: String?
     private var reportedSettingsProblem: String?
+    /// The selected user theme as read from its own file (`ThemeLibrary.loadSelected`), and why it
+    /// couldn't be (shown once, after the first frame).
+    private var selectedUserTheme: Theme?
+    private var themeProblem: String?
+    private var reportedThemeProblem: String?
 
     // Opts in to secure coding of restorable state (AppKit warns on macOS 14+ without it). It doesn't
     // switch restoration off: main.swift's defaults and `isRestorable = false` on every window do.
@@ -36,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // has the user's font and theme, and "reopen session" is honored.
         let store = SettingsStore(url: Self.supportDirectory.appending(path: "settings.json"))
         settingsStore = store
-        let controller = MainWindowController(settingsStore: store, theme: resolveTheme(store.settings.theme))
+        let controller = MainWindowController(settingsStore: store,
+                                              theme: resolveTheme(store.settings.theme, beforeFirstFrame: true))
         windowController = controller
         // Reads session.json only: the restored tabs show their titles, and an empty page is in front.
         let session = SessionCoordinator(store: SessionStore(root: Self.supportDirectory), windowController: controller)
@@ -73,11 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.settingsDidChange(from: old, to: new) }
         }
         reportSettingsProblems()
+        reportThemeProblem()
         watchConfigFiles()
         appearanceObservation = ThemeApplier.observeSystemAppearance { [weak self] in
             self?.applyTheme()
         }
-        applyTheme()   // in case the appearance changed between launch and now
+        applyTheme()   // in case the appearance changed between launch and now (or the theme is in another file)
         if !pendingOpenURLs.isEmpty {
             documentController?.open(urls: pendingOpenURLs)
             pendingOpenURLs = []
@@ -138,12 +145,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController?.apply(theme: resolveTheme(name))
     }
 
-    /// "system", a built-in theme, or one from `themes/` (that folder is read only for a name that
-    /// isn't built in, and then cached; the Themes pane refreshes the cache).
-    private func resolveTheme(_ name: String) -> Theme {
+    /// "system", a built-in theme, or a user theme. A user theme is read from `themes/<name>.json`
+    /// alone (with the 1 MB guard), and cached. The whole `themes/` folder is read only when the
+    /// Themes pane lists it (which refreshes the cache) or, after the first frame, when the theme
+    /// isn't in its own file. Before the first frame such a theme is the default one for a moment.
+    private func resolveTheme(_ name: String, beforeFirstFrame: Bool = false) -> Theme {
         let builtIn = name == "system" || ThemeLibrary.builtIn.contains { $0.name == name }
-        let available = builtIn ? (userThemes ?? ThemeLibrary.builtIn) : loadThemes(cached: true)
-        return ThemeApplier.resolve(name: name, available: available)
+        if builtIn || userThemes != nil {
+            return ThemeApplier.resolve(name: name, available: userThemes ?? ThemeLibrary.builtIn)
+        }
+        if selectedUserTheme?.name != name {
+            selectedUserTheme = nil
+            switch ThemeLibrary.loadSelected(named: name, from: Self.themesDirectory) {
+            case let .found(theme):
+                selectedUserTheme = theme
+            case .notFound:
+                if !beforeFirstFrame { return ThemeApplier.resolve(name: name, available: loadThemes(cached: true)) }
+            case let .refused(message):
+                themeProblem = message
+                if !beforeFirstFrame { reportThemeProblem() }
+            }
+        }
+        return ThemeApplier.resolve(name: name, available: ThemeLibrary.builtIn + (selectedUserTheme.map { [$0] } ?? []))
+    }
+
+    private func reportThemeProblem() {
+        guard let themeProblem, themeProblem != reportedThemeProblem else { return }
+        reportedThemeProblem = themeProblem
+        windowController?.statusBar.showMessage(themeProblem)
     }
 
     private func loadThemes(cached: Bool) -> [Theme] {

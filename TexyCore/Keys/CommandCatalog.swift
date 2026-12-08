@@ -60,10 +60,13 @@ public struct CommandID: RawRepresentable, Hashable, Sendable, Codable {
     public static let agentRepeatLast = CommandID("agent.repeatLast")
     public static let agentCancel = CommandID("agent.cancel")
     public static let agentSetApiKey = CommandID("agent.setApiKey")
+    public static let windowMinimize = CommandID("window.minimize")
+    public static let windowZoom = CommandID("window.zoom")
+    public static let windowToggleFullScreen = CommandID("window.toggleFullScreen")
 }
 
 public enum MenuGroup: String, Sendable {
-    case app, file, edit, find, view, tabs, agent
+    case app, file, edit, find, view, tabs, agent, window
 }
 
 public struct CommandSpec: Sendable {
@@ -144,5 +147,8 @@ public enum CommandCatalog {
         CommandSpec(id: .agentRepeatLast, title: "Repeat Last Instruction", menu: .agent, defaultKeys: keys("cmd+alt+k")),
         CommandSpec(id: .agentCancel, title: "Cancel Agent", menu: .agent, defaultKeys: keys("cmd+.")),
         CommandSpec(id: .agentSetApiKey, title: "Set API Key…", menu: .agent, defaultKeys: keys()),
+        CommandSpec(id: .windowMinimize, title: "Minimize", menu: .window, defaultKeys: keys("cmd+m")),
+        CommandSpec(id: .windowZoom, title: "Zoom", menu: .window, defaultKeys: keys()),
+        CommandSpec(id: .windowToggleFullScreen, title: "Enter Full Screen", menu: .window, defaultKeys: keys("ctrl+cmd+f")),
     ]
 }

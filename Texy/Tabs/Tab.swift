@@ -1,0 +1,98 @@
+import AppKit
+import TexyCore
+
+/// The line index of one document, kept current from each edit. Owned by the tab, read by the
+/// line-number ruler, the status bar and Go to Line.
+///
+/// It is the text storage's delegate, so the index is updated in `didProcessEditing` before any
+/// `didProcessEditingNotification` observer (the ruler) runs.
+@MainActor
+final class DocumentLines: NSObject, NSTextStorageDelegate {
+    private(set) var index: LineIndex
+
+    init(storage: NSTextStorage) {
+        index = LineIndex(text: storage.mutableString)   // mutableString: no copy
+        super.init()
+        storage.delegate = self
+    }
+
+    nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                                 range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        // Text storages of editor documents are only edited on the main thread.
+        nonisolated(unsafe) let text: NSString = textStorage.mutableString
+        MainActor.assumeIsolated {
+            index.applyEdit(editedRange: editedRange, changeInLength: delta, in: text)
+        }
+    }
+}
+
+/// One open document. Its text lives in `storage` from creation; the editor views are created on
+/// first activation and kept while the tab is open, so switching tabs swaps views and never copies text.
+@MainActor
+final class Tab {
+    let id = UUID()
+    var fileURL: URL?
+    var untitledName: String
+    let storage: NSTextStorage
+    let undoManager = UndoManager()
+    var encoding: String.Encoding = .utf8
+    var hasBOM = false
+    var lineEnding: LineEnding = .lf
+    var diskStamp: FileStamp?
+    /// Selection and scroll position while the tab is not shown (and for the session).
+    var savedSelection = NSRange(location: 0, length: 0)
+    var savedScrollY: CGFloat = 0
+    /// False while a restored tab's text has not been read yet (session restore, Task 13).
+    var isLoaded: Bool
+    /// Created on first activation.
+    var view: (scroll: NSScrollView, text: EditorTextView)?
+    var ruler: LineNumberRulerView?
+
+    let lines: DocumentLines
+    let dirtyTracker: DirtyTracker
+
+    /// Undo change count against the last save or load, plus external marking. Setting true marks
+    /// the tab dirty until the next save; setting false records a save or load point.
+    var isDirty: Bool {
+        get { dirtyTracker.isDirty }
+        set { newValue ? dirtyTracker.markDirty() : markSavedPoint() }
+    }
+
+    var title: String { fileURL?.lastPathComponent ?? untitledName }
+
+    init(untitledName: String, storage: NSTextStorage = NSTextStorage(), isLoaded: Bool = true) {
+        self.untitledName = untitledName
+        self.storage = storage
+        self.isLoaded = isLoaded
+        lines = DocumentLines(storage: storage)
+        dirtyTracker = DirtyTracker(undoManager: undoManager)
+    }
+
+    /// After a save or load: the current text is the clean state. Typing after this starts a new
+    /// undo step, so the dirty state follows the next keystroke.
+    private func markSavedPoint() {
+        view?.text.breakUndoCoalescing()
+        dirtyTracker.markSaved()
+    }
+
+    /// Saves selection and scroll position from the view.
+    func captureViewState() {
+        guard let view else { return }
+        savedSelection = view.text.selectedRange()
+        savedScrollY = view.scroll.contentView.bounds.origin.y
+    }
+
+    /// Breaks the storage ↔ layout manager ↔ view references when the tab closes.
+    func tearDown() {
+        if let view {
+            NotificationCenter.default.removeObserver(view.text)
+            view.scroll.removeFromSuperview()
+            if let layoutManager = view.text.layoutManager { storage.removeLayoutManager(layoutManager) }
+        }
+        if let ruler { NotificationCenter.default.removeObserver(ruler) }
+        view = nil
+        ruler = nil
+        undoManager.removeAllActions()
+    }
+}

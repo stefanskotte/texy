@@ -67,14 +67,27 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
 
     /// Key string and raw `NSEvent.ModifierFlags` mask for `NSMenuItem.keyEquivalent` / `keyEquivalentModifierMask`.
     /// Letters stay lowercase with the shift bit set, which is what AppKit expects.
+    ///
+    /// Shift plus a symbol or digit (`cmd+shift+]`) becomes the shifted character without the shift bit
+    /// (`}` + ⌘), the way AppKit expects it (compare ⌘? for Help): the key event carries the shifted
+    /// character, so an item with `]` + shift would never match, and would match plain ⌘] instead.
+    /// The shifted characters are those of the US layout.
     public var menuKeyEquivalent: (key: String, modifierMask: UInt) {
         var mask: UInt = 0
-        if modifiers.contains(.shift) { mask |= 1 << 17 }
+        let shifted = modifiers.contains(.shift) ? Self.usShifted[key] : nil
+        if modifiers.contains(.shift), shifted == nil { mask |= 1 << 17 }
         if modifiers.contains(.ctrl) { mask |= 1 << 18 }
         if modifiers.contains(.alt) { mask |= 1 << 19 }
         if modifiers.contains(.cmd) { mask |= 1 << 20 }
-        return (Self.menuCharacter(for: key), mask)
+        return (shifted ?? Self.menuCharacter(for: key), mask)
     }
+
+    /// US-layout shift map for symbol and digit keys.
+    static let usShifted: [String: String] = [
+        "`": "~", "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(",
+        "0": ")", "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": "\"", ",": "<",
+        ".": ">", "/": "?",
+    ]
 
     static func menuCharacter(for key: String) -> String {
         func fn(_ code: UInt32) -> String { String(Character(Unicode.Scalar(code)!)) }

@@ -4,47 +4,44 @@ import TexyCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow?
-    private var editor: (scroll: NSScrollView, text: EditorTextView)?
-    private var ruler: LineNumberRulerView?
-    private var statusBar: StatusBarView?
+    private var windowController: MainWindowController?
     private var settings = Settings()
-    private var lineEnding: LineEnding = .lf
-    private var encoding: String.Encoding = .utf8
     private var appearanceObservation: NSKeyValueObservation?
-    private var appliedTheme: Theme?
-    private var statusUpdatePending = false
+    private let router = CommandRouter()
+
+    // Keybindings: loaded and watched after the first frame.
+    private var keybindingsFile: ConfigFile<[KeyBindingEntry]>?
+    private var keymap = Keymap.resolve(catalog: CommandCatalog.all, user: [])
+    private var keybindingsStamp: FileStamp?
+    private var keybindingsWatcher: FileWatcher?
+    private var supportWatcher: FileWatcher?
+    private var reportedKeymapProblem: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let frame = NSRect(x: 0, y: 0, width: 900, height: 600)
-        let window = NSWindow(
-            contentRect: frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Texy"
-        window.center()
-        self.window = window
-
-        let initialText = "Hello, Texy\n"
-        lineEnding = LineEnding.detect(in: initialText)
-        let content = makeContent(frame: frame, storage: NSTextStorage(string: initialText))
-        window.contentView = content
-        guard let text = editor?.text else {
-            preconditionFailure("makeContent must create the editor")   // never wait forever in --measure-startup
+        let theme = ThemeApplier.resolve(name: settings.theme)
+        let controller = MainWindowController(settings: settings, theme: theme)
+        windowController = controller
+        controller.newTab()
+        guard let text = controller.activeTextView, let window = controller.window else {
+            preconditionFailure("the first tab must have an editor")   // never wait forever in --measure-startup
         }
-        window.makeFirstResponder(text)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        // The menu bar and the appearance observer are not needed for the first frame.
+        // Menus, keybindings and the appearance observer are not needed for the first frame.
         StartupMetrics.stopAfterFirstFrame(hasDrawn: { text.hasDrawn }, afterFrame: { [weak self] in
             self?.finishLaunchingAfterFirstFrame()
         })
     }
 
     private func finishLaunchingAfterFirstFrame() {
-        NSApp.mainMenu = Self.makeMainMenu()
+        installHandlers()
+        loadKeybindings()
+        NSApp.mainMenu = MenuBuilder.build(catalog: CommandCatalog.all, keymap: keymap, target: router)
+        #if DEBUG
+        NSApp.mainMenu?.addItem(makeDebugMenuItem())
+        #endif
+        reportKeymapProblems()
+        watchKeybindings()
         appearanceObservation = ThemeApplier.observeSystemAppearance { [weak self] in
             self?.applyTheme()
         }
@@ -53,181 +50,160 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    // MARK: Content
-
-    /// Editor (with line-number ruler) above a status bar.
-    private func makeContent(frame: NSRect, storage: NSTextStorage) -> NSView {
-        let content = NSView(frame: frame)
-        let statusHeight = StatusBarView.height
-
-        // Resolve the theme once; the factory applies the editor colors (a whole-storage attribute
-        // edit), and only the chrome is themed below, so nothing is applied twice before the first frame.
-        let theme = ThemeApplier.resolve(name: settings.theme)
-        let editor = EditorFactory.make(storage: storage, settings: settings, theme: theme)
-        editor.scroll.frame = NSRect(x: 0, y: statusHeight, width: frame.width, height: frame.height - statusHeight)
-        editor.scroll.autoresizingMask = [.width, .height]
-        content.addSubview(editor.scroll)
-
-        let ruler = LineNumberRulerView(textView: editor.text)
-        editor.scroll.verticalRulerView = ruler
-        editor.scroll.hasVerticalRuler = true
-        editor.scroll.rulersVisible = settings.showLineNumbers
-
-        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: frame.width, height: statusHeight))
-        statusBar.autoresizingMask = [.width, .maxYMargin]
-        statusBar.encodingMenuProvider = { [weak self] in self?.encodingMenu() ?? NSMenu() }
-        statusBar.lineEndingMenuProvider = { [weak self] in self?.lineEndingMenu() ?? NSMenu() }
-        content.addSubview(statusBar)
-
-        self.editor = editor
-        self.ruler = ruler
-        self.statusBar = statusBar
-
-        statusBar.setEncoding(EncodingCatalog.info(for: encoding))
-        statusBar.setLineEnding(lineEnding)
-        appliedTheme = theme
-        ThemeApplier.applyChrome(theme, to: editor.text, ruler: ruler, statusBar: statusBar)
-        updateStatus()
-
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(textDidChangeStatus(_:)),
-                           name: NSTextView.didChangeSelectionNotification, object: editor.text)
-        center.addObserver(self, selector: #selector(textDidChangeStatus(_:)),
-                           name: NSText.didChangeNotification, object: editor.text)
-        return content
+    /// Dock click with the window closed: show it again (its tabs are kept).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { windowController?.showWindow(nil) }
+        return true
     }
 
     private func applyTheme() {
-        guard let editor, let ruler, let statusBar else { return }
-        let theme = ThemeApplier.resolve(name: settings.theme)
-        guard theme != appliedTheme else { return }
-        appliedTheme = theme
-        ThemeApplier.apply(theme, to: editor.text, ruler: ruler, statusBar: statusBar)
+        windowController?.apply(theme: ThemeApplier.resolve(name: settings.theme))
     }
 
-    /// Selection and text changes arrive twice per keystroke and on every drag event: coalesce
-    /// them into one status update per run-loop turn.
-    @objc private func textDidChangeStatus(_ note: Notification) {
-        guard !statusUpdatePending else { return }
-        statusUpdatePending = true
-        RunLoop.main.perform { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.statusUpdatePending = false
-                self.updateStatus()
+    // MARK: Commands
+
+    /// Handlers for the commands this task implements. Commands of later tasks (open/save: Task 12,
+    /// agent: Task 14, settings: Task 15, updates) have no handler yet, so their items are disabled.
+    private func installHandlers() {
+        var h: [CommandID: () -> Void] = [:]
+        var enabled: [CommandID: () -> Bool] = [:]
+
+        h[.appAbout] = {
+            NSApp.orderFrontStandardAboutPanel(options: [
+                .credits: NSAttributedString(string: "Texy — because it is.",
+                                             attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)]),
+            ])
+        }
+
+        h[.fileNew] = { [weak self] in
+            guard let self, let wc = self.windowController else { return }
+            wc.showWindow(nil)
+            wc.newTab()
+        }
+        h[.fileClose] = { [weak self] in
+            guard let wc = self?.windowController, let tab = wc.tabs.active else { return }
+            wc.requestClose(tab)
+        }
+
+        // Line commands act on the active editor.
+        func editor(_ id: CommandID, _ body: @escaping (EditorTextView) -> Void) {
+            h[id] = { [weak self] in
+                guard let wc = self?.windowController, wc.editorAvailable, let text = wc.activeTextView else { return }
+                body(text)
+            }
+            enabled[id] = { [weak self] in self?.windowController?.editorAvailable ?? false }
+        }
+        editor(.lineDuplicate) { $0.duplicateLine() }
+        editor(.lineDelete) { $0.deleteLine() }
+        editor(.lineMoveUp) { $0.moveLine(up: true) }
+        editor(.lineMoveDown) { $0.moveLine(up: false) }
+        editor(.editIndent) { $0.indent() }
+        editor(.editOutdent) { $0.outdent() }
+        h[.gotoLine] = { [weak self] in self?.windowController?.goToLine() }
+        enabled[.gotoLine] = { [weak self] in self?.windowController?.editorAvailable ?? false }
+
+        h[.viewToggleWrap] = { [weak self] in self?.windowController?.toggleWordWrap() }
+        h[.viewToggleLineNumbers] = { [weak self] in self?.windowController?.toggleLineNumbers() }
+        h[.viewFontBigger] = { [weak self] in self?.windowController?.fontBigger() }
+        h[.viewFontSmaller] = { [weak self] in self?.windowController?.fontSmaller() }
+        h[.viewFontReset] = { [weak self] in self?.windowController?.fontReset() }
+        router.states[.viewToggleWrap] = { [weak self] in self?.windowController?.wordWrap ?? false }
+        router.states[.viewToggleLineNumbers] = { [weak self] in self?.windowController?.showsLineNumbers ?? false }
+
+        h[.tabNext] = { [weak self] in self?.windowController?.tabs.next() }
+        h[.tabPrevious] = { [weak self] in self?.windowController?.tabs.previous() }
+        let gotos: [CommandID] = [.tabGoto1, .tabGoto2, .tabGoto3, .tabGoto4, .tabGoto5, .tabGoto6, .tabGoto7,
+                                  .tabGoto8, .tabGoto9]
+        for (index, id) in gotos.enumerated() {
+            h[id] = { [weak self] in self?.windowController?.tabs.goto(index: index) }
+        }
+        for id in [CommandID.tabNext, .tabPrevious] + gotos {
+            enabled[id] = { [weak self] in
+                guard let wc = self?.windowController else { return false }
+                return wc.tabs.tabs.count > 1 && wc.window?.attachedSheet == nil
             }
         }
+
+        router.handlers = h
+        router.validators = enabled
     }
 
-    private func updateStatus() {
-        guard let text = editor?.text, let ruler, let statusBar, let storage = text.textStorage else { return }
-        let string: NSString = storage.mutableString   // no copy (String bridging would copy)
-        let caret = text.selectedRange().location
-        let index = ruler.lineIndex
-        let line = index.line(forOffset: caret)
-        let column = TextMetrics.column(in: string, lineStart: index.offset(forLine: line) ?? 0, offset: caret)
-        let selected = text.selectedRanges.reduce(0) { sum, value in
-            sum + TextMetrics.composedLength(in: string, range: value.rangeValue)
-        }
-        statusBar.update(line: line + 1, column: column, selection: selected)
-        statusBar.setSize(characters: storage.length)
+    // MARK: Keybindings
+
+    private static var supportDirectory: URL { SessionStore.defaultRoot }
+
+    /// Reads keybindings.json (if it changed) and re-resolves the keymap. A bad file keeps the last
+    /// good keymap; its error is shown in the status bar.
+    @discardableResult
+    private func loadKeybindings() -> Bool {
+        let file = keybindingsFile ?? ConfigFile(url: Self.supportDirectory.appending(path: "keybindings.json"),
+                                                 defaults: [])
+        keybindingsFile = file
+        let stamp = FileIO.stamp(of: file.url)
+        guard stamp != keybindingsStamp || keybindingsStamp == nil else { return false }
+        keybindingsStamp = stamp
+        file.reload()
+        let resolved = Keymap.resolve(catalog: CommandCatalog.all, user: file.current)
+        let changed = resolved.shortcuts != keymap.shortcuts
+        keymap = resolved
+        return changed
     }
 
-    // MARK: Status bar menus (conversion is wired in a later task; these show the current state)
-
-    private func encodingMenu() -> NSMenu {
-        let menu = NSMenu()
-        for info in EncodingCatalog.common {
-            let item = NSMenuItem(title: info.name, action: nil, keyEquivalent: "")
-            item.state = info.encoding == encoding ? .on : .off
-            menu.addItem(item)
+    /// Live reload: the file itself, and the support folder (so a file created or replaced after
+    /// launch is picked up). Changes are debounced by `FileWatcher` and handled on the main actor.
+    private func watchKeybindings() {
+        guard let url = keybindingsFile?.url else { return }
+        try? FileManager.default.createDirectory(at: Self.supportDirectory, withIntermediateDirectories: true)
+        keybindingsWatcher = FileWatcher(url: url) { [weak self] in
+            MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: false) }
         }
-        return menu
+        supportWatcher = FileWatcher(url: Self.supportDirectory) { [weak self] in
+            MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: true) }
+        }
     }
 
-    private func lineEndingMenu() -> NSMenu {
-        let menu = NSMenu()
-        for ending in [LineEnding.lf, .crlf, .cr] {
-            let item = NSMenuItem(title: StatusFormat.lineEnding(ending), action: nil, keyEquivalent: "")
-            item.state = ending == lineEnding ? .on : .off
-            menu.addItem(item)
+    private func keybindingsDidChange(restartWatcher: Bool) {
+        let before = keybindingsStamp
+        let changed = loadKeybindings()
+        if restartWatcher, keybindingsStamp != before, let url = keybindingsFile?.url {
+            // The file was created or replaced: watch the new one.
+            keybindingsWatcher?.stop()
+            keybindingsWatcher = FileWatcher(url: url) { [weak self] in
+                MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: false) }
+            }
         }
-        return menu
+        if changed, let menu = NSApp.mainMenu { MenuBuilder.applyShortcuts(keymap, to: menu) }
+        if keybindingsStamp != before { reportKeymapProblems(force: true) }
+    }
+
+    /// Parse error or resolve issues, in the status bar.
+    private func reportKeymapProblems(force: Bool = false) {
+        var problem: String?
+        if let error = keybindingsFile?.lastError {
+            problem = "keybindings.json" + (error.line.map { " line \($0)" } ?? "") + ": \(error.message)"
+        } else if let first = keymap.issues.first {
+            let more = keymap.issues.count > 1 ? " (+\(keymap.issues.count - 1) more)" : ""
+            problem = "keybindings.json: \(first.message)\(more)"
+        }
+        defer { reportedKeymapProblem = problem }
+        guard let problem, force || problem != reportedKeymapProblem else { return }
+        windowController?.statusBar.showMessage(problem)
     }
 
     // MARK: Debug
 
     #if DEBUG
-    @objc func debugToggleWrap(_ sender: Any?) {
-        guard let editor else { return }
-        settings.wordWrap.toggle()
-        EditorFactory.applyWrap(settings.wordWrap, to: editor)
+    private func makeDebugMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Debug", action: nil, keyEquivalent: "")
+        let debug = NSMenu(title: "Debug")
+        let message = debug.addItem(withTitle: "Show Test Message", action: #selector(debugShowMessage(_:)), keyEquivalent: "")
+        message.target = self
+        item.submenu = debug
+        return item
     }
 
-    @objc func debugShowMessage(_ sender: Any?) {
-        statusBar?.showMessage("Test message: disappears after 6 seconds")
+    @objc private func debugShowMessage(_ sender: Any?) {
+        windowController?.statusBar.showMessage("Test message: disappears after 6 seconds")
     }
     #endif
-
-    // MARK: Menus
-
-    /// Temporary menus until the keymap-driven menu bar lands: the app menu, a standard Edit menu
-    /// (needed for undo, the pasteboard and the find bar), and a Debug menu in Debug builds.
-    private static func makeMainMenu() -> NSMenu {
-        let main = NSMenu()
-        let appItem = NSMenuItem()
-        main.addItem(appItem)
-        let appMenu = NSMenu(title: "Texy")
-        appMenu.addItem(withTitle: "About Texy",
-                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-                        keyEquivalent: "")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Texy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
-
-        let editItem = NSMenuItem()
-        main.addItem(editItem)
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
-        edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        edit.addItem(.separator())
-        let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
-        let find = NSMenu(title: "Find")
-        func findAction(_ title: String, _ key: String, _ mods: NSEvent.ModifierFlags,
-                        _ action: NSTextFinder.Action) {
-            let item = NSMenuItem(title: title, action: #selector(NSTextView.performFindPanelAction(_:)),
-                                  keyEquivalent: key)
-            item.keyEquivalentModifierMask = mods
-            item.tag = action.rawValue
-            find.addItem(item)
-        }
-        findAction("Find…", "f", [.command], .showFindInterface)
-        findAction("Find and Replace…", "f", [.command, .option], .showReplaceInterface)
-        findAction("Find Next", "g", [.command], .nextMatch)
-        findAction("Find Previous", "g", [.command, .shift], .previousMatch)
-        findAction("Use Selection for Find", "e", [.command], .setSearchString)
-        find.addItem(withTitle: "Jump to Selection",
-                     action: #selector(NSResponder.centerSelectionInVisibleArea(_:)), keyEquivalent: "j")
-        findItem.submenu = find
-        edit.addItem(findItem)
-        editItem.submenu = edit
-
-        #if DEBUG
-        let debugItem = NSMenuItem()
-        main.addItem(debugItem)
-        let debug = NSMenu(title: "Debug")
-        let wrap = debug.addItem(withTitle: "Toggle Word Wrap",
-                                 action: #selector(AppDelegate.debugToggleWrap(_:)), keyEquivalent: "w")
-        wrap.keyEquivalentModifierMask = [.command, .option]
-        debug.addItem(withTitle: "Show Test Message", action: #selector(AppDelegate.debugShowMessage(_:)),
-                      keyEquivalent: "")
-        debugItem.submenu = debug
-        #endif
-        return main
-    }
 }

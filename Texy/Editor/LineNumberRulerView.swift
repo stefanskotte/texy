@@ -1,11 +1,11 @@
 import AppKit
 import TexyCore
 
-/// Line-number gutter. Draws numbers only for the lines in the visible rect, using a cached
-/// `LineIndex` that is updated from each edit's range on `NSTextStorage.didProcessEditing`. The full
-/// scan happens once, when the ruler is attached.
+/// Line-number gutter. Draws numbers only for the lines in the visible rect, using the document's
+/// `LineIndex` (owned by the tab's `DocumentLines`, which updates it from each edit's range).
 final class LineNumberRulerView: NSRulerView {
-    private(set) var lineIndex: LineIndex
+    private let lines: DocumentLines
+    private var lineIndex: LineIndex { lines.index }
     private weak var textView: EditorTextView?
 
     var numberColor: NSColor = .secondaryLabelColor { didSet { needsDisplay = true } }
@@ -17,9 +17,9 @@ final class LineNumberRulerView: NSRulerView {
     private var thicknessUpdatePending = false
     private static let padding: CGFloat = 8
 
-    init(textView: EditorTextView) {
+    init(textView: EditorTextView, lines: DocumentLines) {
         self.textView = textView
-        lineIndex = LineIndex(text: textView.textStorage?.mutableString ?? NSString())
+        self.lines = lines
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         clientView = textView
         // Since macOS 14 views don't clip by default; the gutter must not paint over the text.
@@ -59,10 +59,10 @@ final class LineNumberRulerView: NSRulerView {
 
     // MARK: Index maintenance
 
+    /// The index is already updated: `DocumentLines` is the storage's delegate, which runs before
+    /// this notification.
     @objc private func storageDidProcessEditing(_ note: Notification) {
         guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
-        lineIndex.applyEdit(editedRange: storage.editedRange, changeInLength: storage.changeInLength,
-                            in: storage.mutableString)   // mutableString: no 50 MB copy per edit
         needsDisplay = true
         // Changing the thickness re-tiles the scroll view and resizes the text view, which must not
         // happen while the storage is still processing the edit: defer it to after the edit.

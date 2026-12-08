@@ -53,9 +53,18 @@ import Foundation
         let s = try #require(KeyCombo("cmd+shift+s"))
         #expect(s.menuKeyEquivalent.key == "s")
         #expect(s.menuKeyEquivalent.modifierMask == UInt(1 << 20 | 1 << 17))
+        // Shift + a symbol or digit: AppKit matches the shifted character (like ⌘? for Help), so the
+        // equivalent is the US-layout shifted character without the shift bit.
         let b = try #require(KeyCombo("cmd+shift+]"))
-        #expect(b.menuKeyEquivalent.key == "]")
-        #expect(b.menuKeyEquivalent.modifierMask == UInt(1 << 20 | 1 << 17))
+        #expect(b.menuKeyEquivalent.key == "}")
+        #expect(b.menuKeyEquivalent.modifierMask == UInt(1 << 20))
+        #expect(KeyCombo("cmd+shift+[")?.menuKeyEquivalent.key == "{")
+        #expect(KeyCombo("cmd+shift+=")?.menuKeyEquivalent.key == "+")
+        #expect(KeyCombo("cmd+shift+1")?.menuKeyEquivalent.key == "!")
+        #expect(KeyCombo("cmd+shift+/")?.menuKeyEquivalent.key == "?")
+        #expect(KeyCombo("ctrl+shift+.")?.menuKeyEquivalent.modifierMask == UInt(1 << 18))
+        // Named keys keep the shift bit.
+        #expect(KeyCombo("cmd+shift+up")?.menuKeyEquivalent.modifierMask == UInt(1 << 20 | 1 << 17))
         let alt = try #require(KeyCombo("cmd+alt+s"))
         #expect(alt.menuKeyEquivalent.modifierMask == UInt(1 << 20 | 1 << 19))
     }
@@ -101,7 +110,10 @@ import Foundation
     }
 
     @Test func catalogContents() {
-        #expect(CommandCatalog.all.count == 55)
+        #expect(CommandCatalog.all.count == 58)
+        #expect(spec(.windowMinimize)?.defaultKeys == [KeyCombo("cmd+m")!])
+        #expect(spec(.windowToggleFullScreen)?.defaultKeys == [KeyCombo("ctrl+cmd+f")!])
+        #expect(spec(.windowZoom)?.menu == .window)
         func spec(_ id: CommandID) -> CommandSpec? { CommandCatalog.all.first { $0.id == id } }
         #expect(spec(.fileNew)?.defaultKeys == [KeyCombo("cmd+n")!, KeyCombo("cmd+t")!])
         #expect(spec(.tabGoto9)?.title == "Last Tab")

@@ -5,6 +5,16 @@ import AppKit
 final class EditorTextView: NSTextView {
     private(set) var hasDrawn = false
 
+    /// The tab's undo manager, so each tab keeps its own history whichever window shows it.
+    var documentUndoManager: UndoManager?
+    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
+
+    /// Line-command settings: what Indent inserts, the width Outdent removes, and the line break a
+    /// duplicated last line gets.
+    var indentUnit = "\t"
+    var tabSize = 4
+    var lineBreak = "\n"
+
     /// Background of the line holding the caret; nil disables the highlight.
     var currentLineColor: NSColor? {
         didSet { needsDisplay = true }

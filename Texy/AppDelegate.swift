@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var reportedSettingsProblem: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        StartupMetrics.mark("didFinishLaunching")
         // settings.json is small; reading it here (not after the frame) means the first frame already
         // has the user's font and theme, and "reopen session" is honored.
         let store = SettingsStore(url: Self.supportDirectory.appending(path: "settings.json"))
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let text = controller.activeTextView, let window = controller.window else {
             preconditionFailure("the first tab must have an editor")   // never wait forever in --measure-startup
         }
+        StartupMetrics.mark("windowBuilt")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         // Menus, keybindings and the appearance observer are not needed for the first frame.
@@ -78,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Sparkle: after the first frame and the session restore, and only after a further delay
         // (spec 9). Check for Updates… before then starts it at once.
         Updater.shared.startDeferred()
+        #if TEXY_PERF
+        if let windowController, let documentController {
+            PerfHarness.start(windowController: windowController, documents: documentController)
+        }
+        #endif
     }
 
     /// Finder (double-click, Open With), a drop on the Dock icon, and `open -a Texy file`.

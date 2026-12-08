@@ -13,6 +13,9 @@ final class LineNumberRulerView: NSRulerView {
 
     private var numberFont: NSFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private var digitWidth: CGFloat = 7
+    /// Glyphs of "0"…"9" in `numberFont`: numbers are drawn as glyph runs, not strings (string drawing
+    /// typesets every label, which was the largest part of a keystroke's main-thread time).
+    private var digitGlyphs: [CGGlyph] = []
     private var digits = 0
     private var thicknessUpdatePending = false
     private static let padding: CGFloat = 8
@@ -49,6 +52,9 @@ final class LineNumberRulerView: NSRulerView {
         let size = (textView?.font?.pointSize ?? 13) * 0.85
         numberFont = .monospacedDigitSystemFont(ofSize: size, weight: .regular)
         digitWidth = ("0" as NSString).size(withAttributes: [.font: numberFont]).width
+        var chars = Array("0123456789".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        digitGlyphs = CTFontGetGlyphsForCharacters(numberFont, &chars, &glyphs, chars.count) ? glyphs : []
         digits = 0
         updateThickness()
         needsDisplay = true
@@ -113,12 +119,33 @@ final class LineNumberRulerView: NSRulerView {
         let attributes: [NSAttributedString.Key: Any] = [.font: numberFont, .foregroundColor: numberColor]
         let rightEdge = bounds.width - Self.padding
         let starts = lineIndex.lineStarts
+        let context = NSGraphicsContext.current?.cgContext
+        let ascender = numberFont.ascender
+        let savedTextMatrix = context?.textMatrix
+        defer { if let context, let savedTextMatrix { context.textMatrix = savedTextMatrix } }
+        if let context, digitGlyphs.count == 10 {
+            numberColor.setFill()
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)   // the view is flipped
+        }
+        var glyphs = [CGGlyph](repeating: 0, count: 20)
+        var positions = [CGPoint](repeating: .zero, count: 20)
 
         func draw(_ number: Int, fragment: NSRect) {
             let y = convert(NSPoint(x: 0, y: fragment.minY + originY), from: textView).y + baselineShift
-            let label = String(number) as NSString
-            let width = CGFloat(LineIndex.digitCount(of: number)) * digitWidth
-            label.draw(at: NSPoint(x: rightEdge - width, y: y), withAttributes: attributes)
+            let count = LineIndex.digitCount(of: number)
+            let left = rightEdge - CGFloat(count) * digitWidth
+            guard let context, digitGlyphs.count == 10, count <= glyphs.count else {
+                (String(number) as NSString).draw(at: NSPoint(x: left, y: y), withAttributes: attributes)
+                return
+            }
+            var n = number
+            for i in stride(from: count - 1, through: 0, by: -1) {
+                glyphs[i] = digitGlyphs[n % 10]
+                // Glyph positions are in text space: the text matrix flips y back to the view's.
+                positions[i] = CGPoint(x: left + CGFloat(i) * digitWidth, y: -(y + ascender))
+                n /= 10
+            }
+            CTFontDrawGlyphs(numberFont, glyphs, positions, count, context)
         }
 
         var line = lineIndex.line(forOffset: charRange.location)

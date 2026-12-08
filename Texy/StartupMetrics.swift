@@ -5,6 +5,8 @@ import os
 enum StartupMetrics {
     private static let log = OSLog(subsystem: "dk.enhance-it.texy", category: "startup")
     private static let launchID = OSSignpostID(log: log)
+    /// Uptime (CACurrentMediaTime) at the marks reported with --measure-startup.
+    nonisolated(unsafe) private static var marks: [(name: String, time: CFTimeInterval)] = []
 
     /// Process start time as recorded by the kernel.
     static func processStartTime() -> Date {
@@ -21,7 +23,14 @@ enum StartupMetrics {
 
     /// Call first thing in main.swift: opens the "launch" signpost interval.
     static func beginLaunch() {
+        mark("main")
         os_signpost(.begin, log: log, name: "launch", signpostID: launchID)
+    }
+
+    /// Records a named point of the launch for --measure-startup's breakdown (`main`, then whatever
+    /// the app marks); costs one clock read.
+    static func mark(_ name: String) {
+        marks.append((name, CACurrentMediaTime()))
     }
 
     /// Waits until `hasDrawn` (the editor's first real draw) is true and Core Animation has
@@ -53,6 +62,17 @@ enum StartupMetrics {
         os_signpost(.end, log: log, name: "launch", signpostID: launchID)
         if CommandLine.arguments.contains("--measure-startup") {
             let ms = Int(Date().timeIntervalSince(processStartTime()) * 1000)
+            // Breakdown: process start → main (dyld, linked frameworks, static initializers), then
+            // between the marks, then the last mark → first frame (milliseconds).
+            let now = CACurrentMediaTime()
+            let start = now - Date().timeIntervalSince(processStartTime())
+            var previous = (name: "exec", time: start)
+            var parts: [String] = []
+            for m in marks + [(name: "frame", time: now)] {
+                parts.append("\(previous.name)>\(m.name)=\(Int(((m.time - previous.time) * 1000).rounded()))")
+                previous = m
+            }
+            print("startup_breakdown_ms " + parts.joined(separator: " "))
             let line = "startup_ms=\(ms)\n"
             print(line, terminator: "")
             fflush(stdout)

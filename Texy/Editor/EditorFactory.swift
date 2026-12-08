@@ -24,7 +24,7 @@ enum EditorFactory {
 
     @MainActor
     static func make(storage: NSTextStorage, settings: Settings, theme: Theme) -> (scroll: NSScrollView, text: EditorTextView) {
-        let layoutManager = NSLayoutManager()
+        let layoutManager = EditorLayoutManager()
         layoutManager.allowsNonContiguousLayout = true
         layoutManager.backgroundLayoutEnabled = true
         storage.addLayoutManager(layoutManager)

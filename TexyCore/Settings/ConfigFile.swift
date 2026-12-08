@@ -13,8 +13,13 @@ public struct ConfigError: Error, Equatable {
 
 /// A JSON config file with defaults. A bad file never replaces the last good value.
 public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sendable {
+    /// settings.json and keybindings.json are read before the first frame (or right after it): a file
+    /// larger than this is refused unread, so a runaway file can't slow launch.
+    public static var defaultMaxBytes: Int { 1024 * 1024 }
+
     public let url: URL
     private let defaults: T
+    private let maxBytes: Int
     private let lock = NSLock()
     private var _current: T
     private var _lastError: ConfigError?
@@ -22,14 +27,20 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
     public var current: T { lock.withLock { _current } }
     public var lastError: ConfigError? { lock.withLock { _lastError } }
 
-    public init(url: URL, defaults: T) {
+    public init(url: URL, defaults: T, maxBytes: Int = ConfigFile.defaultMaxBytes) {
         self.url = url
         self.defaults = defaults
+        self.maxBytes = maxBytes
         self._current = defaults
     }
 
     @discardableResult
     public func reload() -> Result<T, ConfigError> {
+        // `attributesOfItem`, not URL resource values: those are cached per URL and would miss a rewrite.
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxBytes {
+            let limit = ByteCountFormatter.string(fromByteCount: Int64(maxBytes), countStyle: .file)
+            return fail(ConfigError(message: "The file is too large (over \(limit)), so it wasn’t read.", line: nil))
+        }
         let data: Data
         do {
             data = try Data(contentsOf: url)

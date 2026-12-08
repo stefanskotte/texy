@@ -171,17 +171,40 @@ final class EditorTextView: NSTextView {
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         guard currentLineColor != nil else { return }
-        // Layout (and glyph generation) is not allowed while the storage is mid-edit; then fall
-        // back to redrawing the visible rect, which recomputes the highlight at draw time.
-        guard let storage = textStorage, storage.editedMask.isEmpty, let new = currentLineRect() else {
-            setNeedsDisplay(visibleRect)
+        // Layout (and glyph generation) is not allowed while the storage is mid-edit (the layout
+        // manager moves the selection while it processes every edit): move the highlight once the
+        // edit is done, before this run-loop pass draws. Invalidating the whole visible rect here
+        // instead made every keystroke lay out and redraw the full screen of text.
+        guard let storage = textStorage, storage.editedMask.isEmpty else {
+            scheduleHighlightUpdate()
             return
         }
-        if new != lastLineRect {
-            if let old = lastLineRect { setNeedsDisplay(old) }
-            setNeedsDisplay(new)
-            lastLineRect = new
+        updateHighlight()
+    }
+
+    private var highlightUpdatePending = false
+
+    private func scheduleHighlightUpdate() {
+        guard !highlightUpdatePending else { return }
+        highlightUpdatePending = true
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.highlightUpdatePending = false
+                guard self.textStorage?.editedMask.isEmpty ?? true else { return self.scheduleHighlightUpdate() }
+                self.updateHighlight()
+            }
         }
+    }
+
+    /// Redraws the old and new current-line rects when the caret's line fragment moved.
+    private func updateHighlight() {
+        guard currentLineColor != nil else { return }
+        let new = currentLineRect()
+        guard new != lastLineRect else { return }
+        if let old = lastLineRect { setNeedsDisplay(old) }
+        if let new { setNeedsDisplay(new) }
+        lastLineRect = new
     }
 
     /// The width the view should have: the clip view's visible width (the clip extends under the
@@ -200,7 +223,15 @@ final class EditorTextView: NSTextView {
         // Autoresizing would size us to the whole clip view, including the part under the ruler.
         // Fixing the width here, synchronously, keeps the first frame right and avoids a second
         // layout and display pass that a deferred correction would cause.
-        let newSize = NSSize(width: fittedWidth(proposed: newSize.width), height: newSize.height)
+        var newSize = NSSize(width: fittedWidth(proposed: newSize.width), height: newSize.height)
+        // With non-contiguous layout, an edit makes the layout manager shrink the view to an estimated
+        // height while the storage is still processing the edit, then grow it back once the edited
+        // line is laid out (about 2 pt each way, on every keystroke). Each change re-displays the
+        // whole visible text. A shrink is applied later, when the layout manager validates its
+        // usage after the edit (before drawing); a grow is applied at once.
+        if newSize.height < frame.height, let storage = textStorage, !storage.editedMask.isEmpty {
+            newSize.height = frame.height
+        }
         super.setFrameSize(newSize)
         // The highlight spans the full width. No layout here: this runs during tiling, which can
         // happen while the text storage is editing.

@@ -42,6 +42,42 @@ import Foundation
         #expect(file.current.fontSize == 20)
     }
 
+    /// settings.json is read before the first frame: a huge file must not slow launch.
+    @Test func oversizedFileIsNotReadAndKeepsLastGood() throws {
+        let url = try configURL()
+        let file = ConfigFile(url: url, defaults: Settings(), maxBytes: 4096)
+        try file.save(Settings(fontSize: 20))
+        #expect(file.reload() == .success(Settings(fontSize: 20)))
+        // Valid JSON, but over the limit: refused without parsing.
+        let padded = #"{"fontSize": 9, "pad": ""# + String(repeating: "x", count: 5000) + #""}"#
+        try Data(padded.utf8).write(to: url)
+        guard case .failure(let error) = file.reload() else {
+            Issue.record("expected failure"); return
+        }
+        #expect(error.message.contains("too large"))
+        #expect(error.line == nil)
+        #expect(file.lastError == error)
+        #expect(file.current.fontSize == 20)
+    }
+
+    @Test func settingsLimitIsOneMegabyte() throws {
+        #expect(ConfigFile<Settings>.defaultMaxBytes == 1024 * 1024)
+        let url = try configURL()
+        // Just under the default limit still loads.
+        let json = #"{"fontSize": 12, "pad": ""# + String(repeating: "x", count: 1024 * 1024 - 40) + #""}"#
+        try Data(json.utf8).write(to: url)
+        let file = ConfigFile(url: url, defaults: Settings())
+        #expect(file.reload() == .success(Settings(fontSize: 12)))
+    }
+
+    @Test func oversizedSettingsAtLaunchUseDefaults() throws {
+        let url = try configURL()
+        try Data(count: 2 * 1024 * 1024).write(to: url)
+        let store = SettingsStore(url: url)
+        #expect(store.settings == Settings())
+        #expect(store.lastError?.message.contains("too large") == true)
+    }
+
     @Test func errorLineIsOneBased() throws {
         let url = try configURL()
         try Data("{\n  \"fontSize\": 1,\n  oops\n}".utf8).write(to: url)

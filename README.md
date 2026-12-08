@@ -7,7 +7,7 @@ in right after.
 - Tabs with hot exit: quit at any time, and every tab (saved or not) is back at the next launch
 - Any encoding and line ending, kept as they were when saving
 - Notices when a file changes on disk
-- A built-in agent (⌘K) that rewrites the selection with Claude, shown as a preview you accept or reject
+- A built-in agent (⌘K) that rewrites the selection with Claude: the result streams into a preview and is applied on success as one undo step, so ⌘Z reverts it
 - Themes, and every keyboard shortcut editable
 - Updates itself (Sparkle) a few seconds after launch, never during it
 

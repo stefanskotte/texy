@@ -221,6 +221,39 @@ struct DocumentPolicyTests {
         }
     }
 
+    // MARK: Whole-text replace (reload, and its undo and redo)
+
+    /// Displayable → overlong: hidden before the text goes in.
+    @Test func replaceWithOverlongTextHides() {
+        #expect(RightToLeftTransition.decide(current: nil, new: 50_000) == .hide(length: 50_000))
+        #expect(RightToLeftTransition.decide(current: nil, newText: hebrew(101) as NSString, limit: 100)
+            == .hide(length: 101))
+    }
+
+    /// Overlong → displayable: the editor comes back once the text is in place.
+    @Test func replaceWithDisplayableTextShows() {
+        #expect(RightToLeftTransition.decide(current: 50_000, new: nil) == .show)
+        #expect(RightToLeftTransition.decide(current: 101, newText: "short שלום" as NSString, limit: 100) == .show)
+        #expect(RightToLeftTransition.decide(current: 101, newText: String(repeating: "x", count: 500) as NSString,
+                                             limit: 100) == .show)
+    }
+
+    /// Overlong → overlong: stays hidden; the notice follows the new length.
+    @Test func replaceOverlongWithOverlong() {
+        #expect(RightToLeftTransition.decide(current: 50_000, new: 50_000) == .unchanged)
+        #expect(RightToLeftTransition.decide(current: 50_000, new: 60_000) == .hide(length: 60_000))
+        #expect(RightToLeftTransition.decide(current: 101, newText: hebrew(101) as NSString, limit: 100) == .unchanged)
+        #expect(RightToLeftTransition.decide(current: 101, newText: ("a\n" + hebrew(150)) as NSString, limit: 100)
+            == .hide(length: 150))
+    }
+
+    /// Displayable → displayable: nothing to do.
+    @Test func replaceDisplayableWithDisplayable() {
+        #expect(RightToLeftTransition.decide(current: nil, new: nil) == .unchanged)
+        #expect(RightToLeftTransition.decide(current: nil, newText: hebrew(100) as NSString, limit: 100) == .unchanged)
+        #expect(RightToLeftTransition.decide(current: nil, newText: "" as NSString) == .unchanged)
+    }
+
     @Test func rightToLeftMessageNamesTheLength() {
         #expect(LongLines.rightToLeftMessage(length: 2_600_000)
             == "This file has a right-to-left line of 2,600,000 characters, which macOS can’t lay out quickly. "

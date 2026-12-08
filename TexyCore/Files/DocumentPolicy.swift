@@ -286,6 +286,32 @@ public enum LongLines {
     }
 }
 
+/// What a whole-text replacement (a reload, or the undo or redo of one) does to whether a tab's text
+/// is displayed. The current state is the tab's `rightToLeftLineLength`; the new one is computed
+/// from the text about to go into the storage, so it is right whatever the undo stack holds.
+public enum RightToLeftTransition: Equatable, Sendable {
+    /// Before the replace: take the editor down (or keep it down) and show the notice for `length`.
+    case hide(length: Int)
+    /// After the replace: the text can be displayed again, so give the tab its editor back.
+    case show
+    /// Nothing to do: displayable before and after, or hidden with the same notice.
+    case unchanged
+
+    public static func decide(current: Int?, new: Int?) -> RightToLeftTransition {
+        switch (current, new) {
+        case let (current, new?): current == new ? .unchanged : .hide(length: new)
+        case (_?, nil): .show
+        case (nil, nil): .unchanged
+        }
+    }
+
+    /// `new` is the text about to replace the tab's whole text.
+    public static func decide(current: Int?, newText: NSString,
+                              limit: Int = LongLines.rightToLeftLimit) -> RightToLeftTransition {
+        decide(current: current, new: LongLines.overlongRightToLeftLine(in: newText, limit: limit))
+    }
+}
+
 // MARK: Selection
 
 public enum SelectionClamp {

@@ -323,9 +323,27 @@ final class DocumentController: NSObject, NSMenuDelegate {
 
     /// Replaces the whole text and registers the inverse as a whole-text replacement (which stays
     /// valid whatever the text is when it runs, unlike a range-based text-view undo).
+    ///
+    /// Undo and redo run this too, so it applies the right-to-left guard itself: a text with a line
+    /// too long to lay out is hidden (the editor taken down) before it goes into the storage, and a
+    /// hidden tab whose text becomes displayable gets its editor back once the text is in place.
+    /// (A reload has already hidden the tab when this runs, so then it changes nothing.)
     private func replaceTextUndoably(_ tab: Tab, with new: NSAttributedString) {
         let old = NSAttributedString(attributedString: tab.storage)
+        let transition = RightToLeftTransition.decide(current: tab.rightToLeftLineLength,
+                                                      newText: new.string as NSString)
+        if case let .hide(length) = transition { wc.setRightToLeftLine(length, of: tab) }
         replaceText(tab, with: new)
+        switch transition {
+        case let .hide(length):
+            if tab === wc.tabs.active { wc.statusBar.showMessage(LongLines.rightToLeftMessage(length: length)) }
+        case .show:
+            applyLongLineGuard(tab)   // before the editor exists, so it never starts out wrapped
+            tab.savedSelection = SelectionClamp.clamp(tab.savedSelection, length: tab.storage.length)
+            wc.setRightToLeftLine(nil, of: tab)
+        case .unchanged:
+            break
+        }
         tab.undoManager.registerUndo(withTarget: tab) { [weak self] tab in
             MainActor.assumeIsolated { self?.replaceTextUndoably(tab, with: old) }
         }

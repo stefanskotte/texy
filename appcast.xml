@@ -6,5 +6,25 @@
     <description>Texy updates</description>
     <language>en</language>
     <!-- releases: newest first, added by scripts/publish-release.sh -->
+    <item>
+      <title>Texy 0.1.0</title>
+      <pubDate>Tue, 08 Dec 2026 18:51:30 GMT</pubDate>
+      <sparkle:version>0.1.0</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.0</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<p dir="auto">First release of Texy, a plain-text editor for macOS built for performance.</p>
+<ul dir="auto">
+<li>Starts in about 0.2 s, with an empty, focused page ready to type in.</li>
+<li>Opens a 50 MB log or a million-row CSV in about 0.2 s.</li>
+<li>Tabs with hot exit: quit at any time and every tab, saved or not, comes back.</li>
+<li>Detects the file's encoding and line endings and keeps them when saving.</li>
+<li>Every shortcut can be changed in Settings, or in plain JSON.</li>
+<li>Optional Claude agent bar (⌘K): rewrite a selection in plain language with your own Anthropic API key, applied as one undo step.</li>
+</ul>
+<p dir="auto">Requires macOS 14 or later. Signed and notarized; updates itself.</p>]]></description>
+      <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.0/Texy-0.1.0.dmg" length="3685956" type="application/x-apple-diskimage"
+                 sparkle:edSignature="XKb/ap2SXAGDFOzlZrzFQG/OwjDG6tvm2Gl15I8P6r8zrYs7rdRZr/Lbb4YGZLi/Yb/y2+dFoa+nskOsaG/bBg=="/>
+    </item>
   </channel>
 </rss>

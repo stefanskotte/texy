@@ -6,13 +6,20 @@ import TexyCore
 enum ThemeApplier {
     @MainActor
     static func apply(_ theme: Theme, to text: EditorTextView, ruler: LineNumberRulerView, statusBar: StatusBarView) {
+        applyEditorColors(theme, to: text)
+        applyChrome(theme, to: text, ruler: ruler, statusBar: statusBar)
+    }
+
+    /// Everything but the editor's own colors: appearance, gutter and status bar. At launch the
+    /// editor colors are already applied by `EditorFactory`, so only this part runs then.
+    @MainActor
+    static func applyChrome(_ theme: Theme, to text: EditorTextView, ruler: LineNumberRulerView, statusBar: StatusBarView) {
         let gutterText = color(theme.lineNumber)
         let gutterBackground = color(theme.lineNumberBackground)
         // Scrollers, find bar and menus follow the theme's darkness, whatever the system setting.
         let appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
 
         text.enclosingScrollView?.appearance = appearance
-        applyEditorColors(theme, to: text)
 
         ruler.numberColor = gutterText
         ruler.gutterColor = gutterBackground

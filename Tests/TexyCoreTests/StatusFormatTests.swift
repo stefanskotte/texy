@@ -54,6 +54,49 @@ struct StatusFormatTests {
         #expect(TextMetrics.composedLength(in: "hello" as NSString, range: NSRange(location: 1, length: 3)) == 3)
     }
 
+    @Test func limitIsAbout64KUnits() {
+        #expect(TextMetrics.defaultLimit <= 65_536)
+        #expect(TextMetrics.defaultLimit >= 16_384)
+    }
+
+    /// Plain Cyrillic, Greek and CJK never combine: they must take the fast path.
+    @Test func cyrillicGreekCJKColumnsAreFast() {
+        for unit in ["ж", "λ", "漢"] {
+            // Within the limit: exact count via the fast path.
+            // NSMutableString, like the text storage's `mutableString` the app reads.
+            let within = NSMutableString(string: String(repeating: unit, count: 60_000))
+            var start = ContinuousClock.now
+            #expect(TextMetrics.column(in: within, lineStart: 0, offset: within.length) == 60_001)
+            #expect(ContinuousClock.now - start < .milliseconds(5), "\(unit) within limit")
+            // A 500K-unit line: correct column, still fast.
+            let line = NSMutableString(string: String(repeating: unit, count: 500_000))
+            start = ContinuousClock.now
+            #expect(TextMetrics.column(in: line, lineStart: 0, offset: line.length) == 500_001)
+            #expect(TextMetrics.composedLength(in: line, range: NSRange(location: 0, length: line.length)) == 500_000)
+            #expect(ContinuousClock.now - start < .milliseconds(5), "\(unit) 500K line")
+            // The fast path itself (no limit) is also fast on 500K units.
+            start = ContinuousClock.now
+            #expect(TextMetrics.composedLength(in: line, range: NSRange(location: 0, length: line.length), limit: .max) == 500_000)
+            #expect(ContinuousClock.now - start < .milliseconds(5), "\(unit) 500K fast path")
+        }
+    }
+
+    @Test func combiningAndJoiningSequencesCountOnce() {
+        func count(_ s: String) -> Int {
+            let t = s as NSString
+            return TextMetrics.composedLength(in: t, range: NSRange(location: 0, length: t.length))
+        }
+        #expect(count("и\u{306}x") == 2)              // decomposed й + x
+        #expect(count("λ\u{301}") == 1)               // Greek + combining acute
+        #expect(count("\u{1100}\u{1161}") == 1)       // Hangul jamo L+V
+        #expect(count("क\u{93F}") == 1)               // Devanagari ka + vowel sign i
+        #expect(count("1\u{FE0F}\u{20E3}") == 1)      // keycap
+        #expect(count("👍🏽") == 1)                       // emoji + skin tone
+        #expect(count("🇩🇰") == 1)                       // flag
+        #expect(count("a\r\nb") == 3)                  // CR LF is one cluster
+        #expect(count("ж漢λ") == 3)
+    }
+
     @Test func composedLengthFallsBackToUTF16BeyondLimit() {
         let t = String(repeating: "😀", count: 10) as NSString   // 20 UTF-16 units
         #expect(TextMetrics.composedLength(in: t, range: NSRange(location: 0, length: 20), limit: 100) == 10)

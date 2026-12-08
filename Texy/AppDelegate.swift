@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var encoding: String.Encoding = .utf8
     private var appearanceObservation: NSKeyValueObservation?
     private var appliedTheme: Theme?
+    private var statusUpdatePending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let frame = NSRect(x: 0, y: 0, width: 900, height: 600)
@@ -30,10 +31,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lineEnding = LineEnding.detect(in: initialText)
         let content = makeContent(frame: frame, storage: NSTextStorage(string: initialText))
         window.contentView = content
-        if let text = editor?.text { window.makeFirstResponder(text) }
+        guard let text = editor?.text else {
+            preconditionFailure("makeContent must create the editor")   // never wait forever in --measure-startup
+        }
+        window.makeFirstResponder(text)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        guard let text = editor?.text else { return }
         // The menu bar and the appearance observer are not needed for the first frame.
         StartupMetrics.stopAfterFirstFrame(hasDrawn: { text.hasDrawn }, afterFrame: { [weak self] in
             self?.finishLaunchingAfterFirstFrame()
@@ -57,8 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let content = NSView(frame: frame)
         let statusHeight = StatusBarView.height
 
-        let editor = EditorFactory.make(storage: storage, settings: settings,
-                                        theme: ThemeApplier.resolve(name: settings.theme))
+        // Resolve the theme once; the factory applies the editor colors (a whole-storage attribute
+        // edit), and only the chrome is themed below, so nothing is applied twice before the first frame.
+        let theme = ThemeApplier.resolve(name: settings.theme)
+        let editor = EditorFactory.make(storage: storage, settings: settings, theme: theme)
         editor.scroll.frame = NSRect(x: 0, y: statusHeight, width: frame.width, height: frame.height - statusHeight)
         editor.scroll.autoresizingMask = [.width, .height]
         content.addSubview(editor.scroll)
@@ -80,7 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBar.setEncoding(EncodingCatalog.info(for: encoding))
         statusBar.setLineEnding(lineEnding)
-        applyTheme()
+        appliedTheme = theme
+        ThemeApplier.applyChrome(theme, to: editor.text, ruler: ruler, statusBar: statusBar)
         updateStatus()
 
         let center = NotificationCenter.default
@@ -99,7 +105,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ThemeApplier.apply(theme, to: editor.text, ruler: ruler, statusBar: statusBar)
     }
 
-    @objc private func textDidChangeStatus(_ note: Notification) { updateStatus() }
+    /// Selection and text changes arrive twice per keystroke and on every drag event: coalesce
+    /// them into one status update per run-loop turn.
+    @objc private func textDidChangeStatus(_ note: Notification) {
+        guard !statusUpdatePending else { return }
+        statusUpdatePending = true
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.statusUpdatePending = false
+                self.updateStatus()
+            }
+        }
+    }
 
     private func updateStatus() {
         guard let text = editor?.text, let ruler, let statusBar, let storage = text.textStorage else { return }

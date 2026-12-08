@@ -3,11 +3,12 @@ import Foundation
 /// Character counts for the status bar, measured in composed character sequences
 /// (grapheme clusters, as NSString defines them).
 public enum TextMetrics {
-    /// Ranges longer than this (in UTF-16 units) are reported by UTF-16 length, so selecting a
-    /// 50 MB document never walks every character on each selection change.
-    public static let defaultLimit = 1_000_000
+    /// Ranges longer than this (in UTF-16 units) are reported by UTF-16 length, so the status bar
+    /// never walks a huge selection or line on each selection change.
+    public static let defaultLimit = 65_536
 
     /// Number of composed characters in `range`, or `range.length` when it exceeds `limit`.
+    /// CR LF counts as one character.
     public static func composedLength(in text: NSString, range: NSRange, limit: Int = defaultLimit) -> Int {
         guard range.length > 0 else { return 0 }
         guard range.length <= limit else { return range.length }
@@ -16,7 +17,11 @@ public enum TextMetrics {
         var i = range.location
         let end = NSMaxRange(range)
         while i < end {
-            i = NSMaxRange(text.rangeOfComposedCharacterSequence(at: i))
+            if text.character(at: i) == 0x0D, i + 1 < end, text.character(at: i + 1) == 0x0A {
+                i += 2
+            } else {
+                i = NSMaxRange(text.rangeOfComposedCharacterSequence(at: i))
+            }
             count += 1
         }
         return count
@@ -27,30 +32,45 @@ public enum TextMetrics {
         composedLength(in: text, range: NSRange(location: lineStart, length: max(0, offset - lineStart))) + 1
     }
 
-    /// True when every UTF-16 unit is below U+0300 and there is no CR LF pair: then each unit is
-    /// its own grapheme cluster and the count is the length.
+    /// True when no character can combine with or join a neighbour and there is no CR LF pair:
+    /// then each UTF-16 unit is its own grapheme cluster and the count is the length. Plain Latin,
+    /// Cyrillic, Greek and CJK take this path. Combining marks, joiners, variation selectors,
+    /// anything outside the BMP (emoji, flags), Hangul jamo and scripts with dependent vowel signs
+    /// (Hebrew through Tibetan, Myanmar, Southeast Asian) do not. Both scans run in Foundation's
+    /// C code, so the check costs a few nanoseconds per unit even in unoptimized builds.
     private static func isSimple(_ text: NSString, _ range: NSRange) -> Bool {
-        let chunk = 64 * 1024
-        var buffer = [unichar](repeating: 0, count: min(chunk, range.length))
-        var p = range.location
-        let end = NSMaxRange(range)
-        var previousCR = false
-        while p < end {
-            let n = min(chunk, end - p)
-            let simple = buffer.withUnsafeMutableBufferPointer { b -> Bool in
-                text.getCharacters(b.baseAddress!, range: NSRange(location: p, length: n))
-                for k in 0..<n {
-                    let c = b[k]
-                    if c >= 0x300 || (previousCR && c == 0x0A) { return false }
-                    previousCR = c == 0x0D
-                }
-                return true
-            }
-            if !simple { return false }
-            p += n
-        }
-        return true
+        text.rangeOfCharacter(from: mayCombine, options: .literal, range: range).location == NSNotFound
+            && text.range(of: "\r\n", options: .literal, range: range).location == NSNotFound
     }
+
+    /// Characters that may extend or join a grapheme cluster.
+    private static let mayCombine: CharacterSet = {
+        let ranges: [ClosedRange<UInt32>] = [
+            0x0300...0x036F,      // combining diacritical marks
+            0x0483...0x0489,      // Cyrillic combining marks
+            0x0591...0x0FFF,      // Hebrew, Arabic, Syriac, Thaana, NKo, Indic, Thai, Lao, Tibetan
+            0x1000...0x11FF,      // Myanmar, Georgian, Hangul jamo
+            0x1700...0x1CFF,      // Philippine, Khmer, Mongolian, Tai, Balinese, …, Vedic
+            0x1DC0...0x1DFF,      // combining diacritical marks supplement
+            0x200B...0x200F,      // zero-width space and joiners, directional marks
+            0x20D0...0x20FF,      // combining marks for symbols (keycap)
+            0x2CEF...0x2CF1, 0x2D7F...0x2D7F, 0x2DE0...0x2DFF,
+            0x302A...0x302F, 0x3099...0x309A,
+            0xA66F...0xA6FF,      // Cyrillic extended-B combining, Bamum
+            0xA800...0xABFF,      // Syloti Nagri … Meetei Mayek
+            0xD7B0...0xD7FF,      // Hangul jamo extended-B
+            0xFB1E...0xFB1E,
+            0xFE00...0xFE0F,      // variation selectors
+            0xFE20...0xFE2F,      // combining half marks
+            0xFF9E...0xFF9F,      // halfwidth voiced sound marks
+            0x1_0000...0x10_FFFF, // everything outside the BMP: emoji, regional indicators, tags
+        ]
+        var set = CharacterSet()
+        for r in ranges {
+            set.insert(charactersIn: Unicode.Scalar(r.lowerBound)!...Unicode.Scalar(r.upperBound)!)
+        }
+        return set
+    }()
 }
 
 /// Labels shown in the status bar.

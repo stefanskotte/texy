@@ -46,3 +46,7 @@ Releases are signed with the team's Developer ID; updates are signed with the Ed
 Keychain (account `texy`), whose public half is `SUPublicEDKey` in `project.yml`. To test an update
 before it is published, point Texy at another feed:
 `defaults write dk.enhance-it.texy TexyUpdateFeedURL <url>`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

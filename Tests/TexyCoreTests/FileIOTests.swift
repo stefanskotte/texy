@@ -64,8 +64,82 @@ struct FileIOTests {
         let dir = try TempDir.make()
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-        #expect(throws: (any Error).self) {
-            try FileIO.save("x", to: dir.appending(path: "n.txt"), encoding: .utf8, hasBOM: false, lineEnding: .lf)
+        do {
+            _ = try FileIO.save("x", to: dir.appending(path: "n.txt"), encoding: .utf8, hasBOM: false,
+                                lineEnding: .lf, createIfMissing: true)
+            Issue.record("expected failure")
+        } catch let e as FileIOError {
+            guard case .writeFailed = e else { Issue.record("wrong error \(e)"); return }
+        }
+    }
+
+    @Test func readOnlyFileIsNotOverwritten() throws {
+        let url = try TempDir.file("ro.txt", Data("keep".utf8))
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        do {
+            _ = try FileIO.save("new", to: url, encoding: .utf8, hasBOM: false, lineEnding: .lf)
+            Issue.record("expected failure")
+        } catch let e as FileIOError {
+            guard case .writeFailed = e else { Issue.record("wrong error \(e)"); return }
+        }
+        #expect(try Data(contentsOf: url) == Data("keep".utf8))
+    }
+
+    @Test func existingFileInReadOnlyDirectoryIsNotReplaced() throws {
+        let url = try TempDir.file("f.txt", Data("keep".utf8))
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        do {
+            _ = try FileIO.save("new", to: url, encoding: .utf8, hasBOM: false, lineEnding: .lf)
+            Issue.record("expected failure")
+        } catch let e as FileIOError {
+            guard case .writeFailed = e else { Issue.record("wrong error \(e)"); return }
+        }
+        #expect(try Data(contentsOf: url) == Data("keep".utf8))
+    }
+
+    @Test func deletedFileIsMissingUnlessCreateRequested() throws {
+        let url = try TempDir.file("gone.txt", Data("a".utf8))
+        try FileManager.default.removeItem(at: url)
+        #expect(throws: FileIOError.fileMissing) {
+            try FileIO.save("x", to: url, encoding: .utf8, hasBOM: false, lineEnding: .lf)
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        _ = try FileIO.save("x", to: url, encoding: .utf8, hasBOM: false, lineEnding: .lf, createIfMissing: true)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "x")
+    }
+
+    @Test func danglingSymlinkIsMissingAndLinkStays() throws {
+        let dir = try TempDir.make()
+        let link = dir.appending(path: "dangling.txt")
+        let target = dir.appending(path: "nowhere.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(throws: FileIOError.fileMissing) {
+            try FileIO.save("x", to: link, encoding: .utf8, hasBOM: false, lineEnding: .lf)
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil)
+    }
+
+    @Test func stampAndSizeGuardFollowSymlinks() throws {
+        let target = try TempDir.file("t.txt", Data(repeating: 0x61, count: 5000))
+        let link = target.deletingLastPathComponent().appending(path: "l.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(FileIO.stamp(of: link) == FileIO.stamp(of: target))
+        #expect(FileIO.stamp(of: link)?.size == 5000)
+        let f = try FileIO.load(link, fallback: .utf8)
+        #expect(f.stamp == FileIO.stamp(of: target))
+
+        let big = try TempDir.file("big.bin", Data())
+        let h = try FileHandle(forWritingTo: big)
+        try h.truncate(atOffset: UInt64(FileIO.maxOpenBytes) + 1)
+        try h.close()
+        let bigLink = big.deletingLastPathComponent().appending(path: "biglink.bin")
+        try FileManager.default.createSymbolicLink(at: bigLink, withDestinationURL: big)
+        #expect(throws: FileIOError.tooLarge(bytes: FileIO.maxOpenBytes + 1)) {
+            try FileIO.load(bigLink, fallback: .utf8)
         }
     }
 

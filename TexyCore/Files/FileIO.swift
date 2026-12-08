@@ -24,6 +24,7 @@ public struct LoadedFile: Sendable {
 
 public enum FileIOError: Error, Equatable {
     case notFound
+    case fileMissing
     case tooLarge(bytes: Int64)
     case binary
     case readFailed(String)
@@ -84,11 +85,24 @@ public enum FileIO {
     /// Encodes first (so `CodecError` surfaces before touching disk), then writes atomically,
     /// preserving POSIX permissions. A symlink is written through to its target.
     public static func save(
-        _ text: String, to url: URL, encoding: String.Encoding, hasBOM: Bool, lineEnding: LineEnding
+        _ text: String, to url: URL, encoding: String.Encoding, hasBOM: Bool, lineEnding: LineEnding,
+        createIfMissing: Bool = false
     ) throws -> FileStamp {
         let data = try TextCodec.encode(text, encoding: encoding, hasBOM: hasBOM, lineEnding: lineEnding)
         let target = url.resolvingSymlinksInPath()
         let fm = FileManager.default
+        let exists = fm.fileExists(atPath: target.path)
+        if !exists && !createIfMissing { throw FileIOError.fileMissing }
+        if exists {
+            // .atomic renames over the original, which would bypass a read-only file's protection.
+            guard fm.isWritableFile(atPath: target.path) else {
+                throw FileIOError.writeFailed("\(target.lastPathComponent) is read-only")
+            }
+            // Replacing needs write access to the directory too; fail before touching anything.
+            guard fm.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
+                throw FileIOError.writeFailed("The folder containing \(target.lastPathComponent) is read-only")
+            }
+        }
         let permissions = (try? fm.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
         do {
             try data.write(to: target, options: .atomic)
@@ -105,7 +119,8 @@ public enum FileIO {
     }
 
     public static func stamp(of url: URL) -> FileStamp? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+        // Resolve symlinks so the stamp (and size guard) describe the target, not the link.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path),
               let date = attrs[.modificationDate] as? Date,
               let size = (attrs[.size] as? NSNumber)?.int64Value
         else { return nil }

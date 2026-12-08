@@ -17,6 +17,7 @@ struct WindowFrameFitTests {
         #expect(result.midX == screen.midX && result.midY == screen.midY)
     }
 
+    // Under a third visible, so this takes the centred branch.
     @Test func tooLargeFrameShrinksToScreen() throws {
         let result = try #require(WindowFrameFit.fit(CGRect(x: 0, y: 0, width: 3000, height: 2000), screens: [screen]))
         #expect(result.width <= 1440 && result.height <= 900)
@@ -68,8 +69,9 @@ struct WindowFrameFitTests {
     }
 
     @Test func oversizedFrameWithEnoughOverlapIsClampedAndShifted() throws {
-        let frame = CGRect(x: -500, y: -300, width: 3000, height: 2000)
+        // Oversized in width only: 864,000 of 1,200,000 visible, so it is kept (clamp-and-shift), not centred.
+        let frame = CGRect(x: -100, y: 100, width: 2000, height: 600)
         let result = try #require(WindowFrameFit.fit(frame, screens: [screen]))
-        #expect(result == screen)
+        #expect(result == CGRect(x: 0, y: 100, width: 1440, height: 600))
     }
 }

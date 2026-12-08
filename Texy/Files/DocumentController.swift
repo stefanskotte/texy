@@ -228,20 +228,45 @@ final class DocumentController: NSObject, NSMenuDelegate {
         tab.isLoaded = true
     }
 
-    /// Replaces the tab's text with a fresh load; the tab is clean afterwards. `undoable` (reload,
-    /// revert) makes the replacement one undo step, so the text it replaces is never lost; otherwise
-    /// (first load, reopen with an encoding) the undo stack resets. `selection` (e.g. the caret before
-    /// a reload) is clamped to the new text; the scroll position is kept.
-    private func install(_ loaded: LoadedFile, in tab: Tab, selection: NSRange, undoable: Bool = false) {
+    /// Replaces the tab's text with a fresh load; the tab is clean afterwards. `isLarge` is nil for a
+    /// first load or a reopen with an encoding (the undo stack resets); for a reload or revert it says
+    /// whether the file is large, and `ReloadPlan` decides: identical text changes nothing but the
+    /// stamp and format; a large file resets undo; otherwise the replacement is one "Reload" undo
+    /// step, which consecutive unedited reloads share. `selection` (e.g. the caret before a reload) is
+    /// clamped to the new text; the scroll position is kept.
+    private func install(_ loaded: LoadedFile, in tab: Tab, selection: NSRange, reloadOfLargeFile isLarge: Bool? = nil) {
+        let undo = tab.undoManager
+        let plan = isLarge.map { isLarge in
+            ReloadPlan.decide(sameText: ReloadPlan.sameText(tab.storage.mutableString, loaded.decoded.text),
+                              isLarge: isLarge, topUndoIsReload: undo.canUndo && undo.undoActionName == Self.reloadActionName,
+                              canRedo: undo.canRedo)
+        } ?? .resetUndo
+        if plan == .unchanged {
+            apply(loaded, to: tab)
+            tab.isDirty = false
+            return didLoad(tab)
+        }
         let scrollY = tab.view?.scroll.contentView.bounds.origin.y
         let attributes = tab.view?.text.typingAttributes ?? [:]
         let new = NSAttributedString(string: loaded.decoded.text, attributes: attributes)
-        if undoable {
-            replaceAllUndoably(tab, with: new) { self.apply(loaded, to: tab) }
-        } else {
+        switch plan {
+        case .undoable:
+            if tab.view != nil { wc.tabDidChangeDocument(tab) }   // editable again if it was loading
+            tab.view?.text.breakUndoCoalescing()
+            undo.beginUndoGrouping()
+            replaceTextUndoably(tab, with: new)
+            setFormatUndoably(tab) { apply(loaded, to: tab) }
+            undo.endUndoGrouping()
+            undo.setActionName(Self.reloadActionName)
+        case .replaceLastReload:
+            // The "Reload" step on top restores the whole text and format from before the first
+            // reload, whatever the text is now: replace without registering anything.
+            replaceText(tab, with: new)
+            apply(loaded, to: tab)
+        case .resetUndo, .unchanged:
             tab.storage.setAttributedString(new)
             apply(loaded, to: tab)
-            tab.undoManager.removeAllActions()
+            undo.removeAllActions()
         }
         tab.isDirty = false   // the save point: undoing the reload makes the tab dirty again
         let clamped = SelectionClamp.clamp(selection, length: tab.storage.length)
@@ -257,33 +282,20 @@ final class DocumentController: NSObject, NSMenuDelegate {
         didLoad(tab)
     }
 
-    /// Replaces all of the tab's text as one undo step named "Reload", together with the format
-    /// change `applyFormat` makes (encoding, BOM, line ending), which undo and redo restore too.
-    private func replaceAllUndoably(_ tab: Tab, with new: NSAttributedString, applyFormat: () -> Void) {
-        let undo = tab.undoManager
-        let full = NSRange(location: 0, length: tab.storage.length)
-        let text = tab.view?.text
-        if text != nil { wc.tabDidChangeDocument(tab) }   // editable again if it was loading
-        text?.breakUndoCoalescing()
-        undo.beginUndoGrouping()
-        if let text, text.shouldChangeText(in: full, replacementString: new.string) {
-            tab.storage.replaceCharacters(in: full, with: new)
-            text.didChangeText()
-        } else {
-            // No editor yet (a tab never shown): register the inverse directly on the storage.
-            replaceStorageUndoably(tab.storage, with: new, undo: undo)
-        }
-        setFormatUndoably(tab, applyFormat)
-        undo.endUndoGrouping()
-        undo.setActionName("Reload")
-        text?.breakUndoCoalescing()
+    private static let reloadActionName = "Reload"
+
+    private func replaceText(_ tab: Tab, with new: NSAttributedString) {
+        tab.storage.replaceCharacters(in: NSRange(location: 0, length: tab.storage.length), with: new)
+        tab.view?.text.didChangeText()
     }
 
-    private func replaceStorageUndoably(_ storage: NSTextStorage, with new: NSAttributedString, undo: UndoManager) {
-        let old = NSAttributedString(attributedString: storage)
-        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: new)
-        undo.registerUndo(withTarget: storage) { [weak self] storage in
-            MainActor.assumeIsolated { self?.replaceStorageUndoably(storage, with: old, undo: undo) }
+    /// Replaces the whole text and registers the inverse as a whole-text replacement (which stays
+    /// valid whatever the text is when it runs, unlike a range-based text-view undo).
+    private func replaceTextUndoably(_ tab: Tab, with new: NSAttributedString) {
+        let old = NSAttributedString(attributedString: tab.storage)
+        replaceText(tab, with: new)
+        tab.undoManager.registerUndo(withTarget: tab) { [weak self] tab in
+            MainActor.assumeIsolated { self?.replaceTextUndoably(tab, with: old) }
         }
     }
 
@@ -345,7 +357,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
             tab.isLoading = false
             switch result {
             case let .success(loaded):
-                self.install(loaded, in: tab, selection: selection, undoable: !resetUndo)
+                self.install(loaded, in: tab, selection: selection, reloadOfLargeFile: resetUndo ? nil : async)
                 onSuccess?()
             case let .failure(error):
                 self.wc.tabDidChangeDocument(tab)
@@ -544,7 +556,10 @@ final class DocumentController: NSObject, NSMenuDelegate {
                   buttons: ["Save", "Save As…", "Cancel"]) { [weak self, weak tab] choice in
                 guard let self, let tab, self.isOpen(tab) else { completion?(false); return }
                 switch choice {
-                case 0: self.write(tab, to: url, createIfMissing: true, completion: completion)
+                case 0:
+                    // Re-create only if still gone: a file that reappeared meanwhile goes through
+                    // the conflict check like any other save.
+                    self.write(tab, to: url, createIfMissing: FileIO.stamp(of: url) == nil, completion: completion)
                 case 1: self.saveAs(tab, completion: completion)
                 default: completion?(false)
                 }

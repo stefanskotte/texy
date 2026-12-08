@@ -318,3 +318,33 @@ struct FixRound1PolicyTests {
         #expect(!EncodingChange.bom(for: .utf8, utf8BOM: false, current: .utf8, currentBOM: true))
     }
 }
+
+struct ReloadPlanTests {
+    /// Identical text (a `touch`, a rewrite with the same content) is no reload at all.
+    @Test func identicalTextIsUnchanged() {
+        #expect(ReloadPlan.decide(sameText: true, isLarge: false, topUndoIsReload: false, canRedo: false) == .unchanged)
+        #expect(ReloadPlan.decide(sameText: true, isLarge: true, topUndoIsReload: true, canRedo: false) == .unchanged)
+    }
+
+    /// Large files (async-load size) reset undo, as whole-text undo copies would be too costly.
+    @Test func largeFilesResetUndo() {
+        #expect(ReloadPlan.decide(sameText: false, isLarge: true, topUndoIsReload: false, canRedo: false) == .resetUndo)
+        #expect(ReloadPlan.decide(sameText: false, isLarge: true, topUndoIsReload: true, canRedo: false) == .resetUndo)
+    }
+
+    /// A reload right after an unedited reload replaces that step (only the text before the first
+    /// reload is kept); after an edit, or with redo steps pending, it is a new step.
+    @Test func consecutiveReloadsShareOneStep() {
+        #expect(ReloadPlan.decide(sameText: false, isLarge: false, topUndoIsReload: false, canRedo: false) == .undoable)
+        #expect(ReloadPlan.decide(sameText: false, isLarge: false, topUndoIsReload: true, canRedo: false) == .replaceLastReload)
+        #expect(ReloadPlan.decide(sameText: false, isLarge: false, topUndoIsReload: true, canRedo: true) == .undoable)
+    }
+
+    /// Text comparison is literal (UTF-16 units), not canonical: a file rewritten from composed to
+    /// decomposed "é" is a change.
+    @Test func sameTextIsLiteral() {
+        #expect(ReloadPlan.sameText(NSString(string: "abc\n"), "abc\n"))
+        #expect(!ReloadPlan.sameText(NSString(string: "caf\u{E9}"), "cafe\u{301}"))
+        #expect(!ReloadPlan.sameText(NSString(string: "abc"), "abd"))
+    }
+}

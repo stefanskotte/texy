@@ -117,6 +117,34 @@ public enum EncodingChange {
     }
 }
 
+// MARK: Reloads
+
+/// How a reload from disk replaces a tab's text.
+public enum ReloadPlan: Equatable, Sendable {
+    /// The text is identical: only the disk stamp (and format) update; no undo step, not dirty.
+    case unchanged
+    /// A large file (async-load size): replace and clear the undo history.
+    case resetUndo
+    /// A new undo step that restores the text before the reload.
+    case undoable
+    /// The top undo step is an unedited reload: replace the text without a new step, so only the
+    /// text before the first of consecutive reloads is kept.
+    case replaceLastReload
+
+    /// `topUndoIsReload`: the last undo step is a reload with no edit after it. `canRedo`: undone
+    /// steps are pending, which only a new step (clearing them) keeps consistent.
+    public static func decide(sameText: Bool, isLarge: Bool, topUndoIsReload: Bool, canRedo: Bool) -> ReloadPlan {
+        if sameText { return .unchanged }
+        if isLarge { return .resetUndo }
+        return topUndoIsReload && !canRedo ? .replaceLastReload : .undoable
+    }
+
+    /// Literal comparison (UTF-16 units, no Unicode normalization).
+    public static func sameText(_ current: NSString, _ new: String) -> Bool {
+        current.isEqual(to: new)
+    }
+}
+
 // MARK: Save conflicts
 
 public enum SaveConflict {

@@ -155,10 +155,11 @@ public enum SessionPrune {
     }
 
     /// A buffer written after the session loaded at launch may belong to a tab a later session
-    /// write never listed (Texy crashed first): it is never pruned. Unknown dates are never pruned.
+    /// write never listed (Texy crashed first): only strictly older buffers are pruned (timestamps may
+    /// have 1 s granularity, so a tie may be newer). Unknown dates are never pruned.
     public static func mayPrune(bufferModified: Date?, sessionModifiedAtLaunch: Date) -> Bool {
         guard let bufferModified else { return false }
-        return bufferModified <= sessionModifiedAtLaunch
+        return bufferModified < sessionModifiedAtLaunch   // a tie may be newer (1 s granularity): kept
     }
 
     /// Buffers a crash left out of the session: written after the session loaded at launch and not
@@ -167,7 +168,7 @@ public enum SessionPrune {
                                sessionModifiedAtLaunch: Date) -> [UUID] {
         buffers.compactMap { buffer -> (UUID, Date)? in
             guard !listed.contains(buffer.id), let modified = buffer.modified,
-                  modified > sessionModifiedAtLaunch else { return nil }
+                  modified >= sessionModifiedAtLaunch else { return nil }   // a tie is recovered
             return (buffer.id, modified)
         }
         .sorted { $0.1 == $1.1 ? $0.0.uuidString < $1.0.uuidString : $0.1 < $1.1 }

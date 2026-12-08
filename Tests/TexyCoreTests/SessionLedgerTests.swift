@@ -28,14 +28,66 @@ struct SessionLedgerTests {
         #expect(ledger.unsafe([a, b], sessionSaved: true) == [a.id, b.id])
 
         var review = QuitReview()
-        review.dontSave(a.id)
-        // Cancel on B: the review is dropped, never committed.
-        _ = review
+        review.record(.dontSave, for: a.id)
+        review.record(.cancel, for: b.id)   // Cancel, or a failed save, on B
+        #expect(review.isCancelled)
+        let finished1 = ledger.finish(review, buffers: buffers)
+        #expect(!finished1)   // quitting stops
 
-        #expect(buffers.deleted.isEmpty)
+        #expect(buffers.deleted.isEmpty)   // A's buffer is still on disk
+        #expect(ledger.atRisk([a, b]) == [a.id, b.id])
         #expect(ledger.unsafe([a, b], sessionSaved: true) == [a.id, b.id])   // the next ⌘Q asks about A again
         let recordA = ledger.records([a, b]).first { $0.id == a.id }
         #expect(recordA?.isDirty == true)   // still restored from its buffer
+    }
+
+    @Test func dontSaveOnEveryTabCommitsAndDeletes() {
+        let a = entry(file: "/tmp/a.txt"), b = entry(file: nil), c = entry()
+        var ledger = SessionLedger()
+        ledger.unbacked = [a.id, b.id, c.id]
+        let buffers = SpyBuffers()
+        var review = QuitReview()
+        review.record(.dontSave, for: a.id)
+        review.record(.saved, for: c.id)    // saved: its buffer went when it became clean
+        review.record(.dontSave, for: b.id)
+        #expect(!review.isCancelled)
+        let finished2 = ledger.finish(review, buffers: buffers)
+        #expect(finished2)   // quitting goes ahead
+
+        #expect(buffers.deleted == [a.id, b.id])
+        #expect(ledger.atRisk([a, b]).isEmpty)
+        #expect(ledger.records([a, b]).map(\.id) == [a.id])
+    }
+
+    @Test func choicesAfterACancelAreIgnored() {
+        let a = entry()
+        var ledger = SessionLedger()
+        let buffers = SpyBuffers()
+        var review = QuitReview()
+        review.record(.cancel, for: UUID())
+        review.record(.dontSave, for: a.id)
+        let finished3 = ledger.finish(review, buffers: buffers)
+        #expect(!finished3)
+        #expect(buffers.deleted.isEmpty)
+        #expect(ledger.atRisk([a]) == [a.id])
+    }
+
+    // Fix round 2: the quit review asks about exactly the tabs `atRisk` counts.
+    @Test func reviewAsksAboutAnUnbackedCleanUntitledTabWithText() {
+        let untitled = entry(file: nil, dirty: false, hasText: true)
+        let cleanFile = entry(dirty: false), unloaded = entry(dirty: false, hasText: false, loaded: false)
+        var ledger = SessionLedger()
+        ledger.unbacked = [untitled.id]
+        #expect(ledger.needsReview(untitled))   // not dirty, but its text exists only in Texy
+        #expect(!ledger.needsReview(cleanFile))
+        #expect(!ledger.needsReview(unloaded))
+        let all = [untitled, cleanFile, unloaded]
+        #expect(ledger.unsafe(all, sessionSaved: true) == [untitled.id])
+        #expect(all.filter(ledger.needsReview).map(\.id) == ledger.atRisk(all))
+        // Saved under a file name: clean, nothing left to ask.
+        var saved = untitled
+        saved.state.fileURL = URL(fileURLWithPath: "/tmp/u.txt")
+        #expect(!ledger.needsReview(saved))
     }
 
     @Test func committedReviewDiscardsAndDeletesBuffers() {
@@ -45,9 +97,10 @@ struct SessionLedgerTests {
         ledger.keepBuffers = [u.id]   // an unreadable buffer from the restore: never deleted
         let buffers = SpyBuffers()
         var review = QuitReview()
-        review.dontSave(a.id)
-        review.dontSave(u.id)
-        ledger.commit(review, buffers: buffers)
+        review.record(.dontSave, for: a.id)
+        review.record(.dontSave, for: u.id)
+        let finished4 = ledger.finish(review, buffers: buffers)
+        #expect(finished4)
 
         #expect(buffers.deleted == [a.id])
         #expect(ledger.unsafe([a, u], sessionSaved: true).isEmpty)
@@ -61,8 +114,9 @@ struct SessionLedgerTests {
         let a = entry()
         var ledger = SessionLedger()
         var review = QuitReview()
-        review.dontSave(a.id)
-        ledger.commit(review, buffers: SpyBuffers())
+        review.record(.dontSave, for: a.id)
+        let finished5 = ledger.finish(review, buffers: SpyBuffers())
+        #expect(finished5)
         #expect(ledger.atRisk([a]).isEmpty)
         ledger.edited(a.id)
         #expect(ledger.atRisk([a]) == [a.id])
@@ -209,7 +263,8 @@ struct SessionPruneAgeTests {
 
     @Test func onlyBuffersNoNewerThanTheLaunchSessionMayBePruned() {
         #expect(SessionPrune.mayPrune(bufferModified: Date(timeIntervalSince1970: 999), sessionModifiedAtLaunch: session))
-        #expect(SessionPrune.mayPrune(bufferModified: session, sessionModifiedAtLaunch: session))
+        // Same timestamp (1 s granularity on HFS+, FAT, SMB): it may be newer, so it stays.
+        #expect(!SessionPrune.mayPrune(bufferModified: session, sessionModifiedAtLaunch: session))
         // Written after that session: a tab the session didn't list yet when Texy crashed.
         #expect(!SessionPrune.mayPrune(bufferModified: Date(timeIntervalSince1970: 1_001), sessionModifiedAtLaunch: session))
         #expect(!SessionPrune.mayPrune(bufferModified: nil, sessionModifiedAtLaunch: session))
@@ -257,6 +312,23 @@ struct SessionOrphanTests {
         ]
         let orphans = SessionPrune.orphans(buffers: buffers, listed: [listed], sessionModifiedAtLaunch: session)
         #expect(orphans == [newer, newest])   // oldest first: the order they were written
+    }
+
+    @Test func aBufferWithTheSessionsTimestampIsRecoveredNeverPruned() {
+        let tie = UUID()
+        #expect(SessionPrune.orphans(buffers: [(tie, session)], listed: [], sessionModifiedAtLaunch: session) == [tie])
+        #expect(!SessionPrune.mayPrune(bufferModified: session, sessionModifiedAtLaunch: session))
+    }
+
+    @Test func storePruneKeepsABufferWithTheSessionsTimestamp() throws {
+        let root = try TempDir.make()
+        let store = SessionStore(root: root)
+        let tie = UUID()
+        try store.writeBuffer(id: tie, text: "same second")
+        try FileManager.default.setAttributes([.modificationDate: session],
+                                              ofItemAtPath: root.appending(path: "buffers/\(tie.uuidString).txt").path)
+        store.pruneBuffers(keeping: [], sessionModifiedAtLaunch: session)
+        #expect(store.readBuffer(id: tie) == "same second")
     }
 
     @Test func noOrphansWithoutAnyBuffers() {

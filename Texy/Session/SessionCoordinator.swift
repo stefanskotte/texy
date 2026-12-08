@@ -509,32 +509,39 @@ final class SessionCoordinator {
     /// and its buffer, stays exactly as it was.
     func reviewBeforeQuit(_ tabs: ArraySlice<Tab>, completion: @escaping @MainActor (Bool) -> Void) {
         review(tabs, QuitReview()) { [weak self] review in
-            guard let self, let review else { return completion(false) }
-            for id in review.dontSave { self.scheduler?.cancel(id: id) }
-            self.ledger.commit(review, buffers: self.store)
-            completion(true)
+            guard let self else { return completion(false) }
+            if !review.isCancelled { for id in review.dontSave { self.scheduler?.cancel(id: id) } }
+            completion(self.ledger.finish(review, buffers: self.store))
         }
     }
 
+    /// Asks about each tab `SessionLedger.needsReview` still counts (the rule `atRisk` uses), until
+    /// the last one or a Cancel.
     private func review(_ tabs: ArraySlice<Tab>, _ decisions: QuitReview,
-                        completion: @escaping @MainActor (QuitReview?) -> Void) {
-        guard let tab = tabs.first else { return completion(decisions) }
-        guard wc.tabs.tab(id: tab.id) === tab, tab.isDirty || !tab.isLoaded else {
+                        completion: @escaping @MainActor (QuitReview) -> Void) {
+        guard let tab = tabs.first, !decisions.isCancelled else { return completion(decisions) }
+        guard wc.tabs.tab(id: tab.id) === tab, ledger.needsReview(entry(tab, viewState: false)) else {
             return review(tabs.dropFirst(), decisions, completion: completion)
         }
         wc.promptToSave(tab) { [weak self] decision in
-            guard let self else { return completion(nil) }
+            var decisions = decisions
+            guard let self else {
+                decisions.record(.cancel, for: tab.id)
+                return completion(decisions)
+            }
             switch decision {
             case .saved:
-                if tab.isDirty { return self.review(tabs, decisions, completion: completion) }   // edited meanwhile
-                self.review(tabs.dropFirst(), decisions, completion: completion)
+                // Edited meanwhile: ask again.
+                if self.ledger.needsReview(self.entry(tab, viewState: false)) {
+                    return self.review(tabs, decisions, completion: completion)
+                }
+                decisions.record(.saved, for: tab.id)
             case .discarded:
-                var decisions = decisions
-                decisions.dontSave(tab.id)
-                self.review(tabs.dropFirst(), decisions, completion: completion)
+                decisions.record(.dontSave, for: tab.id)
             case .cancelled:
-                completion(nil)
+                decisions.record(.cancel, for: tab.id)
             }
+            self.review(tabs.dropFirst(), decisions, completion: completion)
         }
     }
 }

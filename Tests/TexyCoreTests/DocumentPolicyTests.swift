@@ -161,6 +161,72 @@ struct DocumentPolicyTests {
         #expect(!LongLines.exceedsLimit(at, index: LineIndex(text: at)))
     }
 
+    // MARK: Long right-to-left lines
+
+    private func rtlLine(_ s: String) -> Int? {
+        let text = s as NSString
+        return LongLines.overlongRightToLeftLine(in: text, index: LineIndex(text: text))
+    }
+
+    /// A line of `count` UTF-16 units: Hebrew letters with spaces (every unit is one character).
+    private func hebrew(_ count: Int) -> String {
+        String(String(repeating: "שלום ", count: count / 5 + 1).prefix(count))
+    }
+
+    @Test func rightToLeftLineAtTheLimitBoundary() {
+        let n = LongLines.rightToLeftLimit
+        #expect(rtlLine(hebrew(n - 1)) == nil)
+        #expect(rtlLine(hebrew(n)) == nil)
+        #expect(rtlLine(hebrew(n + 1)) == n + 1)
+        // Terminators don't count toward the length.
+        #expect(rtlLine("a\n" + hebrew(n) + "\r\nb") == nil)
+        #expect(rtlLine("a\n" + hebrew(n + 1) + "\r\nb") == n + 1)
+    }
+
+    @Test func longLeftToRightLineIsDisplayed() {
+        let n = LongLines.rightToLeftLimit
+        #expect(rtlLine(String(repeating: "x", count: n * 2)) == nil)
+    }
+
+    /// Mixed Latin and Arabic on one long line counts: it holds right-to-left text.
+    @Test func mixedLineWithRightToLeftTextCounts() {
+        let n = LongLines.rightToLeftLimit
+        let line = String(repeating: "x", count: n) + "مرحبا"
+        #expect(rtlLine(line) == n + 5)
+    }
+
+    /// Right-to-left text only on a short line, next to a long left-to-right line: displayed.
+    @Test func rightToLeftOnlyOnAShortLineIsDisplayed() {
+        let n = LongLines.rightToLeftLimit
+        #expect(rtlLine("שלום\n" + String(repeating: "x", count: n * 2) + "\nمرحبا") == nil)
+    }
+
+    /// Of several long right-to-left lines, the longest is reported.
+    @Test func longestOverlongRightToLeftLineIsReported() {
+        let n = LongLines.rightToLeftLimit
+        #expect(rtlLine(hebrew(n + 1) + "\n" + hebrew(n + 7) + "\n" + String(repeating: "x", count: n * 3)) == n + 7)
+    }
+
+    /// The String entry point (a freshly read text, before it has an index) gives the same answers.
+    @Test func stringEntryPointMatchesIndexedCheck() {
+        let n = LongLines.rightToLeftLimit
+        let samples = [
+            "", "short שלום", hebrew(n), hebrew(n + 1), "a\n" + hebrew(n + 3) + "\r\nb",
+            String(repeating: "x", count: n * 2), "שלום\n" + String(repeating: "x", count: n * 2),
+            String(repeating: "x", count: n) + "مرحبا",
+        ]
+        for sample in samples {
+            #expect(LongLines.overlongRightToLeftLine(in: sample) == rtlLine(sample))
+            #expect(LongLines.overlongRightToLeftLine(in: NSString(string: sample) as String) == rtlLine(sample))
+        }
+    }
+
+    @Test func rightToLeftMessageNamesTheLength() {
+        #expect(LongLines.rightToLeftMessage(length: 2_600_000)
+            == "This file has a right-to-left line of 2,600,000 characters, which macOS can’t lay out quickly. "
+            + "Texy won’t display it.")
+    }
+
     @Test func selectionClampsToNewLength() {
         #expect(SelectionClamp.clamp(NSRange(location: 2, length: 3), length: 10) == NSRange(location: 2, length: 3))
         #expect(SelectionClamp.clamp(NSRange(location: 8, length: 5), length: 10) == NSRange(location: 8, length: 2))

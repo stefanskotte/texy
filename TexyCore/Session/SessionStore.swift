@@ -136,6 +136,27 @@ public final class SessionStore: BufferWriting, Sendable {
         }
     }
 
+    // MARK: Restore marker (`RestoreMarker`)
+
+    public static let restoreMarkerName = "restoring"
+
+    private var restoreMarkerURL: URL { root.appending(path: Self.restoreMarkerName) }
+
+    /// Written synchronously, just before the launch page gives way to a restored tab.
+    public func markRestoreInProgress() throws {
+        try ensureRoot()
+        try Data().write(to: restoreMarkerURL)
+    }
+
+    public func clearRestoreMarker() {
+        try? FileManager.default.removeItem(at: restoreMarkerURL)
+    }
+
+    /// One `stat`; cheap enough for before the first frame.
+    public func restoreMarkerExists() -> Bool {
+        FileManager.default.fileExists(atPath: restoreMarkerURL.path)
+    }
+
     /// When `session.json` was last written, or nil if it doesn't exist.
     public func sessionModificationDate() -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: sessionURL.path))?[.modificationDate] as? Date

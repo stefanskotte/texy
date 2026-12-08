@@ -40,6 +40,8 @@ final class SessionCoordinator {
     private var passRunning = false
     /// The tab the launch page gives way to once it has loaded.
     private var switchTarget: UUID?
+    /// The restore marker (`RestoreMarker`) may be on disk: found at launch, or written by this run.
+    private var restoreMarkerMayExist = false
     private weak var launchPage: Tab?
     private var restoreMessages: [String] = []
     /// A restored text is being installed: its edits and dirty changes are not the user's.
@@ -80,8 +82,17 @@ final class SessionCoordinator {
         launchPage = page
         wc.addTabs(restored + [page], activating: page)
         loadOrder = RestoreOrder.order(ids: restored.map(\.id), activeID: restoredActiveID)
-        // With "reopen" off the user asked for a fresh start: the page stays in front.
-        switchTarget = reopen ? loadOrder.first : nil
+        // With "reopen" off the user asked for a fresh start, and after a launch that never finished
+        // showing its restored tab the tabs aren't opened: the page stays in front.
+        restoreMarkerMayExist = store.restoreMarkerExists()   // one stat
+        switch RestoreMarker.decide(reopen: reopen, hasRestoredTabs: !loadOrder.isEmpty,
+                                    markerPresent: restoreMarkerMayExist) {
+        case .switchToRestored:
+            switchTarget = loadOrder.first
+        case let .stayOnLaunchPage(message):
+            switchTarget = nil
+            if let message { restoreMessages.insert(message, at: 0) }
+        }
     }
 
     /// A tab with the record's title, file and format but no text yet.
@@ -227,14 +238,17 @@ final class SessionCoordinator {
         case let .drop(message):
             return .drop(message, bufferUnreadable: bufferUnreadable)
         case let .buffer(banner):
-            // Bridged to an NSString here, so the main thread's install copies UTF-16 instead of
+            // Checked for a line the editor won't display while still UTF-8 (the fast check), then
+            // bridged to an NSString here, so the main thread's install copies UTF-16 instead of
             // transcoding UTF-8.
+            let overlong = LongLines.overlongRightToLeftLine(in: buffer ?? "")
             let decoded = DecodedFile(text: NSString(string: buffer ?? "") as String,
                                       encoding: SessionMapping.encoding(of: record),
                                       hasBOM: record.hasBOM, lineEnding: record.lineEnding)
             let stamp = record.diskStamp ?? FileStamp(modDate: .distantPast, size: 0)   // replaced by the caller
-            return .text(LoadedFile(decoded: decoded, stamp: stamp, detection: .fallback),
-                         dirty: true, banner: banner, allowsBinary: false, message: nil)
+            var file = LoadedFile(decoded: decoded, stamp: stamp, detection: .fallback)
+            file.overlongRightToLeftLine = overlong
+            return .text(file, dirty: true, banner: banner, allowsBinary: false, message: nil)
         case let .loadFile(useRecorded, message):
             guard let url else { return .drop(message ?? "", bufferUnreadable: bufferUnreadable) }
             let title = SessionMapping.title(of: record)
@@ -254,6 +268,7 @@ final class SessionCoordinator {
             }
             switch result {
             case var .success(loaded):
+                loaded.overlongRightToLeftLine = LongLines.overlongRightToLeftLine(in: loaded.decoded.text)
                 loaded.decoded.text = NSString(string: loaded.decoded.text) as String
                 return .text(loaded, dirty: false, banner: nil, allowsBinary: allowsBinary, message: message)
             case let .failure(error):
@@ -312,6 +327,9 @@ final class SessionCoordinator {
                 case nil: nil
                 }
                 documents.markRestoredDirty(tab, stamp: record.diskStamp, banner: kind)
+                // Unsaved text that isn't displayed (found by the install): its buffer stays, whatever
+                // happens to the tab.
+                if tab.rightToLeftLineLength != nil { ledger.keepBuffers.insert(id) }
             }
             installing = false
         }
@@ -335,13 +353,26 @@ final class SessionCoordinator {
         let touched = used || Self.userInputPending()
         switch LaunchPage.decide(pageOpen: open, pageTouched: touched, pageActive: wc.tabs.active === page) {
         case .switchToRestored:
+            // If showing the tab hangs and Texy is force-quit, the next launch finds the marker and
+            // leaves the page in front. Removed once the main thread is back, a few seconds later.
+            try? store.markRestoreInProgress()
+            restoreMarkerMayExist = true
             wc.tabs.activate(tab)
             if let page { wc.close(page) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + RestoreMarker.clearDelay) { [weak self] in
+                MainActor.assumeIsolated { self?.clearRestoreMarker() }
+            }
         case .closePage:
             if let page { wc.close(page) }
         case .keep, .nothing:
             break
         }
+    }
+
+    private func clearRestoreMarker() {
+        guard restoreMarkerMayExist else { return }
+        restoreMarkerMayExist = false
+        store.clearRestoreMarker()
     }
 
     private static func userInputPending() -> Bool {
@@ -499,6 +530,7 @@ final class SessionCoordinator {
             store.pruneBuffers(keeping: ledger.pruneKeeping(openTabs: entries.map(\.id)),
                                sessionModifiedAtLaunch: sessionDateAtLaunch)
         }
+        clearRestoreMarker()   // quitting normally: nothing hung
         let unsafe = Set(ledger.unsafe(entries, sessionSaved: saved))
         return wc.tabs.tabs.filter { unsafe.contains($0.id) }
     }

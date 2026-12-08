@@ -290,3 +290,28 @@ public enum SessionMessages {
         return messages.count == 1 ? first : "\(first) (+\(messages.count - 1) more)"
     }
 }
+
+public enum RestoreSwitch: Equatable, Sendable {
+    /// Show the previously active tab once it has loaded (`LaunchPage.decide` then has the last word).
+    case switchToRestored
+    /// The launch page stays in front; `message` (if any) goes to the status bar.
+    case stayOnLaunchPage(message: String?)
+}
+
+/// Breaks a restore loop: a restored tab that hangs Texy when shown (and is force-quit) would be
+/// shown again at every launch, since `session.json` still names it active. A marker file
+/// (`SessionStore.restoreMarkerName`) is written just before the launch page gives way to the
+/// restored tab and removed `clearDelay` seconds after that tab was shown (the main thread got
+/// back to the run loop, so it didn't hang). Found at the next launch, it means the last switch
+/// never finished: the launch page stays in front.
+public enum RestoreMarker {
+    public static let interruptedMessage = "Texy didn’t finish restoring last time; your tabs are listed but not opened."
+    public static let clearDelay: TimeInterval = 3
+
+    /// At launch, before the first frame. `markerPresent` is one `stat` of the support folder.
+    public static func decide(reopen: Bool, hasRestoredTabs: Bool, markerPresent: Bool) -> RestoreSwitch {
+        // With "reopen" off the user asked for a fresh start: the page stays in front anyway.
+        guard reopen, hasRestoredTabs else { return .stayOnLaunchPage(message: nil) }
+        return markerPresent ? .stayOnLaunchPage(message: interruptedMessage) : .switchToRestored
+    }
+}

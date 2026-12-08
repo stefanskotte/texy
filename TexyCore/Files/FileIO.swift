@@ -14,6 +14,9 @@ public struct LoadedFile: Sendable {
     public var decoded: DecodedFile
     public var stamp: FileStamp
     public var detection: DetectionMethod
+    /// Set by the app's readers (off the main thread for large files): the length of a line the
+    /// editor won't display (`LongLines.overlongRightToLeftLine`), or nil. `FileIO.load` leaves it nil.
+    public var overlongRightToLeftLine: Int?
 
     public init(decoded: DecodedFile, stamp: FileStamp, detection: DetectionMethod) {
         self.decoded = decoded

@@ -98,3 +98,30 @@ struct SessionStoreTests {
         #expect(FileManager.default.fileExists(atPath: outside.path))
     }
 }
+
+struct SessionStoreRestoreMarkerTests {
+    @Test func markerRoundTrip() throws {
+        let root = try TempDir.make().appending(path: "Texy", directoryHint: .isDirectory)   // not created yet
+        let store = SessionStore(root: root)
+        #expect(!store.restoreMarkerExists())
+        try store.markRestoreInProgress()
+        #expect(store.restoreMarkerExists())
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: SessionStore.restoreMarkerName).path))
+        store.clearRestoreMarker()
+        #expect(!store.restoreMarkerExists())
+        store.clearRestoreMarker()   // nothing to remove: no error
+    }
+
+    /// The marker is separate from the session: writing or clearing it leaves session.json and buffers alone.
+    @Test func markerLeavesSessionAndBuffersAlone() throws {
+        let root = try TempDir.make()
+        let store = SessionStore(root: root)
+        let id = UUID()
+        try store.writeBuffer(id: id, text: "keep")
+        try store.saveSession(SessionSnapshot(tabs: [], activeTabID: nil, windowFrame: nil))
+        try store.markRestoreInProgress()
+        store.clearRestoreMarker()
+        #expect(store.readBuffer(id: id) == "keep")
+        #expect(store.loadSession() == .loaded(SessionSnapshot(tabs: [], activeTabID: nil, windowFrame: nil)))
+    }
+}

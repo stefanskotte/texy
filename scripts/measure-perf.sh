@@ -3,7 +3,7 @@
 #
 # Runs one PerfHarness scenario (Texy/Perf/PerfHarness.swift) `runs` times and prints its
 # `perf key=value` lines, prefixed with the run number. Scenarios (paths are file paths):
-#   restore | open:<path> | type:<path>:<count> | scroll:<path> | refuse:<path>
+#   restore | open:<path> | type:<path>:<count> | scroll:<path> | refuse:<path> | idle:<seconds>[:<png>]
 # Builds Release, ad-hoc signed like measure-startup.sh, with the TEXY_PERF compilation condition
 # (the harness exists only in this build) into build/perf-app. Set PERF_NO_BUILD=1 to reuse it.
 # TEXY_SUPPORT_DIR defaults to a fresh empty temp folder per run (never the real support folder);

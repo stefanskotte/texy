@@ -294,3 +294,28 @@ struct SessionStoreSetAsideTests {
         #expect(FileManager.default.fileExists(atPath: aside.appending(path: "\(id.uuidString).txt").path))
     }
 }
+
+struct RestoreMarkerTests {
+    @Test func switchesWhenNothingWasInterrupted() {
+        #expect(RestoreMarker.decide(reopen: true, hasRestoredTabs: true, markerPresent: false) == .switchToRestored)
+    }
+
+    /// The last launch never finished showing a restored tab: the page stays in front, with a message.
+    @Test func interruptedRestoreKeepsTheLaunchPage() {
+        #expect(RestoreMarker.decide(reopen: true, hasRestoredTabs: true, markerPresent: true)
+            == .stayOnLaunchPage(message: RestoreMarker.interruptedMessage))
+        #expect(RestoreMarker.interruptedMessage
+            == "Texy didn’t finish restoring last time; your tabs are listed but not opened.")
+    }
+
+    /// "Reopen" off or nothing restored: the page stays anyway, and a stale marker needs no message.
+    @Test func noSwitchWithoutReopenOrTabs() {
+        #expect(RestoreMarker.decide(reopen: false, hasRestoredTabs: true, markerPresent: false) == .stayOnLaunchPage(message: nil))
+        #expect(RestoreMarker.decide(reopen: false, hasRestoredTabs: true, markerPresent: true) == .stayOnLaunchPage(message: nil))
+        #expect(RestoreMarker.decide(reopen: true, hasRestoredTabs: false, markerPresent: true) == .stayOnLaunchPage(message: nil))
+    }
+
+    @Test func clearedAFewSecondsAfterTheSwitch() {
+        #expect(RestoreMarker.clearDelay >= 1 && RestoreMarker.clearDelay <= 5)
+    }
+}

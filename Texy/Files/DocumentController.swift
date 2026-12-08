@@ -145,6 +145,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
                 tab.fileURL = url
                 tab.allowsBinary = allowBinary
                 apply(loaded, to: tab)
+                tab.rightToLeftLineLength = loaded.overlongRightToLeftLine   // before its editor exists
                 applyLongLineGuard(tab)   // before its editor exists, so it never starts out wrapped
                 wc.addTab(tab, activate: true)
                 if let blank { wc.close(blank) }
@@ -197,10 +198,15 @@ final class DocumentController: NSObject, NSMenuDelegate {
 
     // MARK: Loading
 
+    /// Also finds a line the editor won't display (`LongLines.overlongRightToLeftLine`), before the
+    /// text goes near an editor: off the main thread for large files, and a fast UTF-8 check when
+    /// there is no right-to-left text (about 7 ms for 50 MB).
     nonisolated private static func read(_ url: URL, fallback: String.Encoding, force: String.Encoding?,
                                          allowBinary: Bool) -> Result<LoadedFile, FileIOError> {
         do {
-            return .success(try FileIO.load(url, fallback: fallback, forceEncoding: force, allowBinary: allowBinary))
+            var loaded = try FileIO.load(url, fallback: fallback, forceEncoding: force, allowBinary: allowBinary)
+            loaded.overlongRightToLeftLine = LongLines.overlongRightToLeftLine(in: loaded.decoded.text)
+            return .success(loaded)
         } catch {
             return .failure(error)
         }
@@ -234,7 +240,13 @@ final class DocumentController: NSObject, NSMenuDelegate {
     /// stamp and format; a large file resets undo; otherwise the replacement is one "Reload" undo
     /// step, which consecutive unedited reloads share. `selection` (e.g. the caret before a reload) is
     /// clamped to the new text; the scroll position is kept.
+    ///
+    /// A text with a right-to-left line too long to lay out (`loaded.overlongRightToLeftLine`, found
+    /// when it was read) is hidden before it goes into the storage: an editor attached to the
+    /// storage lays the text out as it is replaced (an opened large file shows an empty editor while
+    /// it loads). A text that can be displayed again gets its editor back once it is in place.
     private func install(_ loaded: LoadedFile, in tab: Tab, selection: NSRange, reloadOfLargeFile isLarge: Bool? = nil) {
+        if let length = loaded.overlongRightToLeftLine { wc.setRightToLeftLine(length, of: tab) }
         let undo = tab.undoManager
         let plan = isLarge.map { isLarge in
             ReloadPlan.decide(sameText: ReloadPlan.sameText(tab.storage.mutableString, loaded.decoded.text),
@@ -244,6 +256,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
         if plan == .unchanged {
             apply(loaded, to: tab)
             tab.isDirty = false
+            wc.setRightToLeftLine(loaded.overlongRightToLeftLine, of: tab)
             return didLoad(tab)
         }
         let scrollY = tab.view?.scroll.contentView.bounds.origin.y
@@ -279,6 +292,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
         } else {
             tab.savedSelection = clamped
         }
+        wc.setRightToLeftLine(loaded.overlongRightToLeftLine, of: tab)   // nil: the editor (back), text in place
         didLoad(tab)
     }
 
@@ -334,7 +348,9 @@ final class DocumentController: NSObject, NSMenuDelegate {
     /// After any load: the long-line guard, the UI refresh and the file watcher.
     private func didLoad(_ tab: Tab) {
         applyLongLineGuard(tab)
-        if tab.forceNoWrap, tab === wc.tabs.active, !tab.longLineMessageShown {
+        if let length = tab.rightToLeftLineLength, tab === wc.tabs.active {
+            wc.statusBar.showMessage(LongLines.rightToLeftMessage(length: length))
+        } else if tab.forceNoWrap, tab === wc.tabs.active, !tab.longLineMessageShown {
             tab.longLineMessageShown = true
             wc.statusBar.showMessage("Long lines: word wrap disabled")
         }

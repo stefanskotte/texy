@@ -70,6 +70,10 @@ final class Tab {
     /// Word wrap stays off for this tab (it has lines over `LongLines.limit`).
     var forceNoWrap = false
     var longLineMessageShown = false
+    /// The text has a right-to-left line this long (over `LongLines.rightToLeftLimit`): it is kept,
+    /// saved and backed up as usual, but never given to a layout manager (it would hang the main
+    /// thread); a notice takes the editor's place. Nil: displayed.
+    var rightToLeftLineLength: Int?
     /// The change banner this tab shows, if any.
     var banner: ChangeBanner.Kind?
     /// Watches `fileURL` for external changes.
@@ -113,8 +117,9 @@ final class Tab {
         savedScrollY = view.scroll.contentView.bounds.origin.y
     }
 
-    /// Breaks the storage ↔ layout manager ↔ view references when the tab closes.
-    func tearDown() {
+    /// Breaks the storage ↔ layout manager ↔ view references (the tab closes, or its text is about
+    /// to become one the editor can't display). The views are created again on the next activation.
+    func dropView() {
         if let view {
             NotificationCenter.default.removeObserver(view.text)
             view.scroll.removeFromSuperview()
@@ -123,6 +128,11 @@ final class Tab {
         if let ruler { NotificationCenter.default.removeObserver(ruler) }
         view = nil
         ruler = nil
+    }
+
+    /// When the tab closes.
+    func tearDown() {
+        dropView()
         watcher?.stop()
         watcher = nil
         undoManager.removeAllActions()

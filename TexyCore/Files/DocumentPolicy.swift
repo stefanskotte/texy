@@ -227,6 +227,63 @@ public enum LongLines {
     public static func exceedsLimit(_ text: NSString, index: LineIndex) -> Bool {
         longest(in: text, index: index) > limit
     }
+
+    /// A line longer than this (UTF-16 units) that holds right-to-left text isn't displayed: TextKit 1
+    /// lays such a line out in time that grows faster than its length (pure Hebrew or Arabic, wrap
+    /// off, Release: 40,000 characters about 0.9 s, 50,000 about 1.3 s, 100,000 about 6 s, 250,000
+    /// about 53 s; docs/perf.md), all on the main thread with no way to stop it.
+    public static let rightToLeftLimit = 40_000
+
+    /// Length of the longest line over `limit` that holds right-to-left text (`TextDirection`), or
+    /// nil when there is none and the text can be displayed. Terminators excluded, as in `longest`.
+    /// Only lines over `limit` are scanned for right-to-left characters.
+    public static func overlongRightToLeftLine(in text: NSString, index: LineIndex,
+                                               limit: Int = rightToLeftLimit) -> Int? {
+        let starts = index.lineStarts
+        let length = text.length
+        var found: Int?
+        for i in starts.indices {
+            let start = starts[i]
+            var end = i + 1 < starts.count ? starts[i + 1] : length
+            guard end - start > max(limit, found ?? 0) else { continue }
+            if end > start, text.character(at: end - 1) == 0x0A { end -= 1 }
+            if end > start, text.character(at: end - 1) == 0x0D { end -= 1 }
+            let lineLength = end - start
+            guard lineLength > max(limit, found ?? 0),
+                  TextDirection.containsRightToLeft(text, range: NSRange(location: start, length: lineLength))
+            else { continue }
+            found = lineLength
+        }
+        return found
+    }
+
+    /// The same, for a text without an index yet (off the main thread, before it is installed). A
+    /// text no longer than the limit, or with no right-to-left character at all, needs no index.
+    public static func overlongRightToLeftLine(in text: NSString, limit: Int = rightToLeftLimit) -> Int? {
+        guard text.length > limit,
+              TextDirection.containsRightToLeft(text, range: NSRange(location: 0, length: text.length))
+        else { return nil }
+        return overlongRightToLeftLine(in: text, index: LineIndex(text: text), limit: limit)
+    }
+
+    /// The same, for a text just read (off the main thread, before it goes near an editor): a text
+    /// too short for such a line, or without right-to-left text (the fast UTF-8 check), costs no
+    /// more than that check.
+    public static func overlongRightToLeftLine(in text: String, limit: Int = rightToLeftLimit) -> Int? {
+        // UTF-16 never has more units than UTF-8 has bytes; `utf8.count` is O(1) for a native string.
+        guard text.utf8.count > limit, TextDirection.containsRightToLeft(text) else { return nil }
+        return overlongRightToLeftLine(in: text as NSString, limit: limit)
+    }
+
+    /// Shown in place of the editor, and in the status bar, for such a text.
+    public static func rightToLeftMessage(length: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .decimal
+        let count = formatter.string(from: NSNumber(value: length)) ?? String(length)
+        return "This file has a right-to-left line of \(count) characters, which macOS can’t lay out quickly. "
+            + "Texy won’t display it."
+    }
 }
 
 // MARK: Selection

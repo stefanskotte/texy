@@ -366,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// `~/Library/Application Support/Texy`, or `TEXY_SUPPORT_DIR` when set (startup measurements and
     /// manual checks use a scratch folder instead of the real session).
-    private static var supportDirectory: URL {
+    static var supportDirectory: URL {
         if let dir = ProcessInfo.processInfo.environment["TEXY_SUPPORT_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir, isDirectory: true)
         }

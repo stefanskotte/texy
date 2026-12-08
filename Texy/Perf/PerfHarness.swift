@@ -22,6 +22,8 @@ import TexyCore
 /// - `snapshot:<path>:<png>`: opens the file and writes the window's content to a PNG.
 /// - `hscroll:<path>`: opens the file and scrolls right in 120 steps of 400 pt (long-line check).
 /// - `refuse:<path>`: opens the file and reports whether a tab was added (it must not be).
+/// - `idle:<seconds>:<png>`: launches (restoring the session in `TEXY_SUPPORT_DIR`), waits, then
+///   reports whether the launch page is still in front and writes the window's content to a PNG.
 /// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
 /// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
 @MainActor
@@ -54,6 +56,7 @@ enum PerfHarness {
         case "type": open(parts[1]) { tab in type(in: tab, count: Int(parts[safe: 2] ?? "") ?? 200) }
         case "scroll": open(parts[1]) { tab in scroll(tab) }
         case "refuse": refuse(parts[1])
+        case "idle": idle(seconds: Double(parts[1]) ?? 5, png: parts[safe: 2])
         case "hscroll": open(parts[1]) { tab in hscroll(tab) }
         case "snapshot": open(parts[1]) { _ in snapshot(to: parts[2]) }
         default: fatalError("unknown TEXY_PERF scenario \(spec)")
@@ -71,7 +74,22 @@ enum PerfHarness {
             report("time_to_text_ms", ms(since: StartupMetrics.processStartTime()))
             report("tabs", Double(wc.tabs.tabs.count))
             reportMemory()
+            // exit(0) a moment after the switch is a force-quit to the restore-loop marker: clear it,
+            // or the next run in the same folder would keep the launch page in front.
+            SessionStore(root: AppDelegate.supportDirectory).clearRestoreMarker()
             finish()
+        }
+    }
+
+    private static func idle(seconds: Double, png: String?) {
+        let page = wc.tabs.active
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            MainActor.assumeIsolated {
+                report("launch_page_in_front", wc.tabs.active === page ? 1 : 0)
+                report("tabs", Double(wc.tabs.tabs.count))
+                report("active_text_hidden", Double(wc.tabs.active?.rightToLeftLineLength ?? 0))
+                if let png { snapshot(to: png) } else { finish() }
+            }
         }
     }
 
@@ -88,6 +106,7 @@ enum PerfHarness {
             report("length_utf16", Double(tab.storage.length))
             report("wrap_forced_off", tab.forceNoWrap ? 1 : 0)
             report("has_horizontal_scroller", tab.view?.scroll.hasHorizontalScroller == true ? 1 : 0)
+            report("rtl_line_hidden", Double(tab.rightToLeftLineLength ?? 0))
             // Let background layout and the session's work settle, then read memory.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 MainActor.assumeIsolated {
@@ -259,7 +278,9 @@ enum PerfHarness {
     // MARK: Helpers
 
     /// The tab is in front, loaded, and its editor is in the window with text in it.
+    /// The text is drawn, or (a right-to-left line too long to lay out) the notice is up in its place.
     private static func textShown(_ tab: Tab) -> Bool {
+        if !tab.isLoading, tab.isLoaded, tab.rightToLeftLineLength != nil { return true }
         guard !tab.isLoading, tab.isLoaded, let view = tab.view, view.scroll.window != nil else { return false }
         return tab.storage.length > 0
     }

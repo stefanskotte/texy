@@ -78,6 +78,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var statusUpdatePending = false
     private var banner: ChangeBanner?
     private var loadingIndicator: NSProgressIndicator?
+    /// In the editor's place for a tab whose text isn't displayed (`Tab.rightToLeftLineLength`).
+    private var hiddenTextNotice: NSView?
 
     /// Set by `DocumentController`: saving from the close prompt (calls back with success), the tab
     /// that became visible, the banner a tab shows, and opening dropped files.
@@ -279,15 +281,75 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             old.view?.scroll.removeFromSuperview()
         }
         shownTab = tab
-        guard let tab, let window else { return }
+        guard let tab, let window else { return removeHiddenTextNotice() }
         onTabWillShow?(tab)
+        showContent(of: tab, in: window)
+        window.isDocumentEdited = tab.isDirty
+        tabDidChangeDocument(tab)
+        onTabShown?(tab)
+    }
+
+    /// The tab's editor (created on first activation), or the notice for a text that isn't displayed.
+    private func showContent(of tab: Tab, in window: NSWindow) {
+        removeHiddenTextNotice()
+        if let length = tab.rightToLeftLineLength {
+            let notice = Self.makeNotice(LongLines.rightToLeftMessage(length: length), theme: theme)
+            notice.frame = content.editorContainer.bounds
+            content.editorContainer.addSubview(notice)
+            hiddenTextNotice = notice
+            window.makeFirstResponder(nil)
+            return
+        }
         let editor = tab.view ?? makeEditor(for: tab)
         editor.scroll.frame = content.editorContainer.bounds
         content.editorContainer.addSubview(editor.scroll)
         window.makeFirstResponder(editor.text)
-        window.isDocumentEdited = tab.isDirty
-        tabDidChangeDocument(tab)
-        onTabShown?(tab)
+    }
+
+    private func removeHiddenTextNotice() {
+        hiddenTextNotice?.removeFromSuperview()
+        hiddenTextNotice = nil
+    }
+
+    /// In the theme's editor colors (the window's appearance may not match the theme).
+    private static func makeNotice(_ message: String, theme: Theme) -> NSView {
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.alignment = .center
+        label.textColor = ThemeApplier.color(theme.text).withAlphaComponent(0.7)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.backgroundColor = ThemeApplier.color(theme.background).cgColor
+        view.autoresizingMask = [.width, .height]
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+        ])
+        return view
+    }
+
+    /// Takes down `tab`'s editor (selection and scroll are kept): its text is about to be replaced by
+    /// one that may not be displayable. `setRightToLeftLine` then shows the editor or the notice.
+    func dropEditor(of tab: Tab) {
+        guard let text = tab.view?.text else { return }
+        tab.captureViewState()
+        NotificationCenter.default.removeObserver(self, name: nil, object: text)
+        tab.dropView()
+    }
+
+    /// Whether `tab`'s text is displayed: `length` is its overlong right-to-left line, or nil. With a
+    /// length, any editor is taken down first, so the text never reaches a layout manager (call it
+    /// before such a text goes into the storage); the text itself stays. Without one, a shown tab
+    /// gets its editor (back), so call it only once the text is in place.
+    func setRightToLeftLine(_ length: Int?, of tab: Tab) {
+        let changed = tab.rightToLeftLineLength != length
+        if length != nil { dropEditor(of: tab) }
+        tab.rightToLeftLineLength = length
+        guard tab === shownTab, let window, changed || (length == nil && tab.view == nil) else { return }
+        showContent(of: tab, in: window)
     }
 
     /// After a tab's file, encoding, line ending, loading state or banner changed: refreshes the
@@ -462,7 +524,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func updateStatus() {
-        guard let tab = tabs.active, let text = tab.view?.text else { return }
+        guard let tab = tabs.active else { return }
+        guard let text = tab.view?.text else { return statusBar.setSize(characters: tab.storage.length) }
         let string: NSString = tab.storage.mutableString   // no copy (String bridging would copy)
         let caret = text.selectedRange().location
         let index = tab.lines.index
@@ -480,6 +543,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func apply(theme newTheme: Theme) {
         guard newTheme != theme else { return }
         theme = newTheme
+        if hiddenTextNotice != nil, let tab = shownTab, let window { showContent(of: tab, in: window) }
         for tab in tabs.tabs {
             guard let view = tab.view, let ruler = tab.ruler else { continue }
             ThemeApplier.apply(theme, to: view.text, ruler: ruler, statusBar: statusBar)

@@ -44,28 +44,35 @@ public final class SessionStore: BufferWriting, Sendable {
 
     /// `.none` only when `session.json` does not exist. An existing file that cannot be read is
     /// `.unreadable` (left untouched); a corrupt one is renamed aside and reported as `.corrupt`.
-    /// Callers must not prune buffers unless the result is `.none`, `.loaded` or `.corrupt`
-    /// (and even then only when they have decided no session means no buffers are needed).
+    /// Callers prune buffers only after `.loaded` (see `SessionPrune`).
     public func loadSession() -> SessionLoadResult {
         guard FileManager.default.fileExists(atPath: sessionURL.path) else { return .none }
         let data: Data
         do { data = try Data(contentsOf: sessionURL) } catch { return .unreadable }
         if let snap = try? JSONDecoder().decode(SessionSnapshot.self, from: data) { return .loaded(snap) }
-        return .corrupt(renamedTo: setAsideCorruptSession())
+        return .corrupt(renamedTo: setAsideSession(prefix: "corrupt"))
     }
 
-    private func setAsideCorruptSession() -> URL? {
+    /// Moves `session.json` to `session.<prefix>-<date>.json` (e.g. an unreadable one, before a new
+    /// session is written over it). Returns the new location, or nil if nothing was moved.
+    public func setAsideSession(prefix: String) -> URL? {
+        guard FileManager.default.fileExists(atPath: sessionURL.path) else { return nil }
+        return moveAside(sessionURL, name: "session.\(prefix)", suffix: ".json")
+    }
+
+    /// Moves `src` to `<name>-<date><suffix>` (with a counter if taken) in the root folder.
+    private func moveAside(_ src: URL, name: String, suffix: String) -> URL? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = f.string(from: Date())
-        var dest = root.appending(path: "session.corrupt-\(stamp).json")
+        var dest = root.appending(path: "\(name)-\(stamp)\(suffix)")
         var n = 1
         while FileManager.default.fileExists(atPath: dest.path) {
-            dest = root.appending(path: "session.corrupt-\(stamp)-\(n).json")
+            dest = root.appending(path: "\(name)-\(stamp)-\(n)\(suffix)")
             n += 1
         }
-        do { try FileManager.default.moveItem(at: sessionURL, to: dest) } catch { return nil }
+        do { try FileManager.default.moveItem(at: src, to: dest) } catch { return nil }
         return dest
     }
 
@@ -90,6 +97,19 @@ public final class SessionStore: BufferWriting, Sendable {
 
     public func deleteBuffer(id: UUID) {
         try? FileManager.default.removeItem(at: bufferURL(id))
+    }
+
+    /// `buffers/` holds at least one `<uuid>.txt`.
+    public func hasBufferFiles() -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: buffersDir.path)) ?? []
+        return names.contains { $0.hasSuffix(".txt") && UUID(uuidString: String($0.dropLast(4))) != nil }
+    }
+
+    /// Moves the whole `buffers/` folder to `buffers.recovered-<date>` (buffers of a session that
+    /// couldn't be restored, kept out of reach of `pruneBuffers`). Nil if there was nothing to move.
+    public func setAsideBuffers() -> URL? {
+        guard hasBufferFiles() else { return nil }
+        return moveAside(buffersDir, name: "buffers.recovered", suffix: "")
     }
 
     /// Removes only `<uuid>.txt` files not in `keeping`; other files are never touched.

@@ -12,6 +12,8 @@ import TexyCore
 @MainActor
 final class DocumentLines: NSObject, NSTextStorageDelegate {
     private(set) var index: LineIndex
+    /// After each edit of the characters, once the index is current (session autosave).
+    var onEdit: (() -> Void)?
 
     init(storage: NSTextStorage) {
         index = LineIndex(text: storage.mutableString)   // mutableString: no copy
@@ -26,6 +28,7 @@ final class DocumentLines: NSObject, NSTextStorageDelegate {
         nonisolated(unsafe) let text: NSString = textStorage.mutableString
         MainActor.assumeIsolated {
             index.applyEdit(editedRange: editedRange, changeInLength: delta, in: text)
+            onEdit?()
         }
     }
 }
@@ -34,7 +37,8 @@ final class DocumentLines: NSObject, NSTextStorageDelegate {
 /// first activation and kept while the tab is open, so switching tabs swaps views and never copies text.
 @MainActor
 final class Tab {
-    let id = UUID()
+    /// Also the name of its hot-exit buffer, `buffers/<id>.txt`; a restored tab keeps its id.
+    let id: UUID
     var fileURL: URL?
     var untitledName: String
     let storage: NSTextStorage
@@ -46,8 +50,11 @@ final class Tab {
     /// Selection and scroll position while the tab is not shown (and for the session).
     var savedSelection = NSRange(location: 0, length: 0)
     var savedScrollY: CGFloat = 0
-    /// False while a restored tab's text has not been read yet (session restore, Task 13).
+    /// False while a restored tab's text has not been read yet (session restore).
     var isLoaded: Bool
+    /// A keystroke or click went into this tab's editor (the launch page gives way to the restored
+    /// tabs only while untouched).
+    var isTouched = false
     /// A background load (large file, reload, reopen) is in flight: the editor is read-only and
     /// shows a progress bar until the text is installed.
     var isLoading = false
@@ -80,7 +87,8 @@ final class Tab {
 
     var title: String { fileURL?.lastPathComponent ?? untitledName }
 
-    init(untitledName: String, storage: NSTextStorage = NSTextStorage(), isLoaded: Bool = true) {
+    init(id: UUID = UUID(), untitledName: String, storage: NSTextStorage = NSTextStorage(), isLoaded: Bool = true) {
+        self.id = id
         self.untitledName = untitledName
         self.storage = storage
         self.isLoaded = isLoaded

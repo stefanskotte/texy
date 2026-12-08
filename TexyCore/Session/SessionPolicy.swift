@@ -1,0 +1,220 @@
+import Foundation
+
+// Decision logic for session restore and hot exit (spec §7.2, §7.3), kept here so it can be tested
+// without AppKit. The app's `SessionCoordinator` applies it.
+
+// MARK: Session ⇄ tab mapping
+
+/// What the session needs to know about one open tab.
+public struct TabState: Equatable, Sendable {
+    public var id: UUID
+    public var fileURL: URL?
+    public var untitledName: String
+    public var isDirty: Bool
+    /// The text is not empty.
+    public var hasText: Bool
+    public var encoding: String.Encoding
+    public var hasBOM: Bool
+    public var lineEnding: LineEnding
+    public var selection: NSRange
+    public var scrollY: Double
+    public var diskStamp: FileStamp?
+
+    public init(id: UUID, fileURL: URL?, untitledName: String, isDirty: Bool, hasText: Bool,
+                encoding: String.Encoding, hasBOM: Bool, lineEnding: LineEnding, selection: NSRange,
+                scrollY: Double, diskStamp: FileStamp?) {
+        self.id = id
+        self.fileURL = fileURL
+        self.untitledName = untitledName
+        self.isDirty = isDirty
+        self.hasText = hasText
+        self.encoding = encoding
+        self.hasBOM = hasBOM
+        self.lineEnding = lineEnding
+        self.selection = selection
+        self.scrollY = scrollY
+        self.diskStamp = diskStamp
+    }
+}
+
+public enum SessionMapping {
+    /// The tab's text exists only in Texy, so hot exit keeps it in `buffers/<id>.txt`: a dirty tab, or
+    /// a never-saved tab with text. A clean file tab is restored from its file.
+    public static func needsBuffer(_ state: TabState) -> Bool {
+        state.isDirty || (state.fileURL == nil && state.hasText)
+    }
+
+    /// The session record. `isDirty` in the record means "restore from the buffer".
+    public static func record(_ state: TabState) -> TabRecord {
+        TabRecord(id: state.id, filePath: state.fileURL?.path,
+                  untitledName: state.fileURL == nil ? state.untitledName : nil,
+                  isDirty: needsBuffer(state), encoding: EncodingCatalog.settingsName(state.encoding),
+                  hasBOM: state.hasBOM, lineEnding: state.lineEnding,
+                  selectionLocation: state.selection.location, selectionLength: state.selection.length,
+                  scrollY: state.scrollY, diskStamp: state.fileURL == nil ? nil : state.diskStamp)
+    }
+
+    public static func encoding(of record: TabRecord) -> String.Encoding {
+        EncodingCatalog.encoding(settingsName: record.encoding) ?? .utf8
+    }
+
+    public static func fileURL(of record: TabRecord) -> URL? {
+        record.filePath.map { URL(fileURLWithPath: $0) }
+    }
+
+    public static func title(of record: TabRecord) -> String {
+        fileURL(of: record)?.lastPathComponent ?? record.untitledName ?? UntitledName.base
+    }
+
+    /// The saved selection, not yet clamped to the text (which isn't read yet).
+    public static func selection(of record: TabRecord) -> NSRange {
+        NSRange(location: max(record.selectionLocation, 0), length: max(record.selectionLength, 0))
+    }
+}
+
+// MARK: Restore rules
+
+public enum RestoreBanner: Equatable, Sendable {
+    /// "File changed on disk": Reload / Keep Mine.
+    case changed
+    /// "File was deleted or moved".
+    case missing
+}
+
+public enum RestoreAction: Equatable, Sendable {
+    /// A clean untitled tab: restored empty.
+    case empty
+    /// Read the file. `useRecordedEncoding`: the file is unchanged, so decode it as it was shown
+    /// (it may have been reopened with a chosen encoding); otherwise detect. `message` is shown when
+    /// unsaved changes were expected but their buffer is gone.
+    case loadFile(useRecordedEncoding: Bool, message: String?)
+    /// The unsaved text from `buffers/<id>.txt`; the tab stays dirty, with this banner.
+    case buffer(banner: RestoreBanner?)
+    /// Nothing to restore: the tab is closed and `message` says why.
+    case drop(message: String)
+}
+
+public enum RestorePlan {
+    /// Whether the restore reads the tab's buffer file.
+    public static func needsBuffer(_ record: TabRecord) -> Bool { record.isDirty }
+
+    /// `bufferAvailable`: the buffer file was read. `currentStamp`: the file's stamp now (nil when
+    /// gone, or for an untitled tab).
+    public static func decide(record: TabRecord, bufferAvailable: Bool, currentStamp: FileStamp?) -> RestoreAction {
+        let title = SessionMapping.title(of: record)
+        guard record.filePath != nil else {
+            guard record.isDirty else { return .empty }
+            return bufferAvailable
+                ? .buffer(banner: nil)
+                : .drop(message: "The unsaved text of “\(title)” couldn’t be restored.")
+        }
+        let unchanged = currentStamp != nil && currentStamp == record.diskStamp
+        if record.isDirty {
+            if bufferAvailable {
+                guard let currentStamp else { return .buffer(banner: .missing) }
+                return .buffer(banner: currentStamp == record.diskStamp ? nil : .changed)
+            }
+            guard currentStamp != nil else {
+                return .drop(message: "“\(title)” couldn’t be restored: its unsaved changes and its file are gone.")
+            }
+            return .loadFile(useRecordedEncoding: unchanged,
+                             message: "Unsaved changes to “\(title)” couldn’t be restored; it was reopened from disk.")
+        }
+        guard currentStamp != nil else {
+            return .drop(message: "“\(title)” was deleted or moved, so its tab was closed.")
+        }
+        return .loadFile(useRecordedEncoding: unchanged, message: nil)
+    }
+}
+
+// MARK: Launch
+
+public enum RestoreOrder {
+    /// The previously active tab first (the user sees it first), then the rest in tab order.
+    public static func order(ids: [UUID], activeID: UUID?) -> [UUID] {
+        guard let activeID, let index = ids.firstIndex(of: activeID) else { return ids }
+        var rest = ids
+        rest.remove(at: index)
+        return [activeID] + rest
+    }
+}
+
+public enum SessionPrune {
+    /// Buffers no tab refers to may be deleted only after the session loaded cleanly. After an
+    /// unreadable or corrupt session the buffers are all that is left of its text; with no session
+    /// at all, a crash before the first session save may have left text behind.
+    public static func allowed(after load: SessionLoadResult) -> Bool {
+        if case .loaded = load { return true }
+        return false
+    }
+
+    /// Buffers left by a session that didn't load are moved out of `buffers/` (whole), or the next
+    /// clean launch would prune them.
+    public static func setAsideBuffers(after load: SessionLoadResult, bufferFilesExist: Bool) -> Bool {
+        bufferFilesExist && !allowed(after: load)
+    }
+}
+
+public enum LaunchPageAction: Equatable, Sendable {
+    /// Show the restored tab and close the launch page.
+    case switchToRestored
+    /// The user moved to another tab without using the page: close it, don't switch.
+    case closePage
+    /// The user used the page: it stays, and stays active.
+    case keep
+    /// The page is already gone.
+    case nothing
+}
+
+/// The empty page Texy shows at launch while the session's tabs load (spec §7.2).
+public enum LaunchPage {
+    /// When the previously active tab has loaded. `pageTouched`: a keystroke, click, paste or drop
+    /// went into the page.
+    public static func decide(pageOpen: Bool, pageTouched: Bool, pageActive: Bool) -> LaunchPageAction {
+        guard pageOpen else { return .nothing }
+        if pageTouched { return .keep }
+        return pageActive ? .switchToRestored : .closePage
+    }
+
+    /// An empty, unedited launch page is never written to the session.
+    public static func isPersisted(isLaunchPage: Bool, hasText: Bool, isDirty: Bool) -> Bool {
+        !isLaunchPage || hasText || isDirty
+    }
+}
+
+// MARK: Messages
+
+public enum SessionMessages {
+    /// Why the tabs weren't restored, or nil when nothing went wrong. `setAsideTo`: where an
+    /// unreadable session.json was moved; `buffersKeptIn`: where the old buffers were moved.
+    public static func loadProblem(_ load: SessionLoadResult, setAsideTo: URL?, buffersKeptIn: URL? = nil) -> String? {
+        let folder = buffersKeptIn?.lastPathComponent ?? "buffers"
+        let kept = "Unsaved text is still in the “\(folder)” folder in Texy’s Application Support folder."
+        switch load {
+        case .loaded:
+            return nil
+        case .none:
+            guard buffersKeptIn != nil else { return nil }
+            return "Unsaved text from an earlier session that couldn’t be restored was kept in the “\(folder)” "
+                + "folder in Texy’s Application Support folder."
+        case .unreadable:
+            let aside = setAsideTo.map { " It was moved aside as “\($0.lastPathComponent)”." } ?? ""
+            return "The saved session couldn’t be read, so your tabs weren’t restored.\(aside) \(kept)"
+        case let .corrupt(renamed?):
+            return "The saved session was damaged, so your tabs weren’t restored. It was kept as “\(renamed.lastPathComponent)”. \(kept)"
+        case .corrupt(renamedTo: nil):
+            return "The saved session (session.json) is damaged and couldn’t be moved aside, so your tabs weren’t restored. "
+                + "This message will appear at every launch until the file is removed or replaced. \(kept)"
+        }
+    }
+
+    public static func backupFailed(title: String, error: Error) -> String {
+        "Couldn’t back up “\(title)”: \(error.localizedDescription)"
+    }
+
+    /// One status-bar line for the restore pass's messages.
+    public static func summary(_ messages: [String]) -> String? {
+        guard let first = messages.first else { return nil }
+        return messages.count == 1 ? first : "\(first) (+\(messages.count - 1) more)"
+    }
+}

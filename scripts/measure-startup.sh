@@ -8,6 +8,8 @@
 # `open -W -n`, so LaunchServices' launch is included; the app appends startup_ms to the file
 # named by TEXY_STARTUP_LOG, which this script reads.
 # Builds Release (ad-hoc signed) into build/measure. The first run is discarded as cold.
+# Set TEXY_SUPPORT_DIR to measure with a scratch session folder instead of the real one, e.g. an
+# empty folder (no session) or one seeded with a session (its tabs load only after the first frame).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 runs=10; ls_mode=0
@@ -30,7 +32,8 @@ trap 'rm -f "$log"' EXIT
 run_once() {
   if [ "$ls_mode" = 1 ]; then
     : > "$log"
-    open -W -n --env TEXY_STARTUP_LOG="$log" "$app" --args --measure-startup
+    open -W -n --env TEXY_STARTUP_LOG="$log" ${TEXY_SUPPORT_DIR:+--env TEXY_SUPPORT_DIR="$TEXY_SUPPORT_DIR"} \
+      "$app" --args --measure-startup
     grep '^startup_ms=' "$log" | tail -1
   else
     "$bin" --measure-startup | grep '^startup_ms='

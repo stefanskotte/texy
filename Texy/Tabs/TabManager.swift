@@ -18,6 +18,17 @@ final class TabManager {
         sync()
     }
 
+    /// Adds `newTabs` in order with one change notification (session restore). `activating` (one of
+    /// them) becomes active; otherwise the active tab stays (or the first becomes active).
+    func add(_ newTabs: [Tab], activating: Tab?) {
+        for tab in newTabs {
+            byID[tab.id] = tab
+            order.add(tab.id, activate: false)
+        }
+        if let activating { order.activate(activating.id) }
+        sync()
+    }
+
     func activate(_ tab: Tab) {
         order.activate(tab.id)
         sync()

@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private let router = CommandRouter()
     private var documentController: DocumentController?
+    private var session: SessionCoordinator?
     /// Files to open that arrived before the first frame (Finder, Dock, `open -a Texy file`).
     private var pendingOpenURLs: [URL] = []
 
@@ -24,7 +25,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let theme = ThemeApplier.resolve(name: settings.theme)
         let controller = MainWindowController(settings: settings, theme: theme)
         windowController = controller
-        controller.newTab()
+        // Reads session.json only: the restored tabs show their titles, and an empty page is in front.
+        let session = SessionCoordinator(store: SessionStore(root: Self.supportDirectory), windowController: controller)
+        self.session = session
+        session.restore(reopen: settings.reopenSessionOnLaunch)
         guard let text = controller.activeTextView, let window = controller.window else {
             preconditionFailure("the first tab must have an editor")   // never wait forever in --measure-startup
         }
@@ -38,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishLaunchingAfterFirstFrame() {
         if let controller = windowController { documentController = DocumentController(windowController: controller) }
+        if let documentController { session?.start(documents: documentController) }
         installHandlers()
         loadKeybindings()
         NSApp.mainMenu = MenuBuilder.build(catalog: CommandCatalog.all, keymap: keymap, target: router)
@@ -67,6 +72,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Hot exit: every tab's text and the session are written, and Texy quits without asking. Only a
+    /// tab whose text couldn't be written (support folder unwritable, disk full) gets the classic
+    /// "Save changes?" prompt.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let session else { return .terminateNow }
+        let atRisk = session.persistNow()
+        guard !atRisk.isEmpty else { return .terminateNow }
+        guard let wc = windowController, wc.window?.attachedSheet == nil else {
+            NSSound.beep()
+            windowController?.statusBar.showMessage(
+                "Unsaved text couldn’t be backed up. Close the open dialog, then quit again to review it.")
+            return .terminateCancel
+        }
+        session.reviewBeforeQuit(atRisk[...]) { [weak self] ok in
+            if ok { self?.session?.persistNow() }
+            NSApp.reply(toApplicationShouldTerminate: ok)
+        }
+        return .terminateLater
+    }
 
     /// Dock click with the window closed: show it again (its tabs are kept).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -192,7 +217,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Keybindings
 
-    private static var supportDirectory: URL { SessionStore.defaultRoot }
+    /// `~/Library/Application Support/Texy`, or `TEXY_SUPPORT_DIR` when set (startup measurements and
+    /// manual checks use a scratch folder instead of the real session).
+    private static var supportDirectory: URL {
+        if let dir = ProcessInfo.processInfo.environment["TEXY_SUPPORT_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        return SessionStore.defaultRoot
+    }
 
     /// Reads keybindings.json (if it changed) and re-resolves the keymap. A bad file keeps the last
     /// good keymap; its error is shown in the status bar.

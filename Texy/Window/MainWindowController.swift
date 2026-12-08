@@ -86,6 +86,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var bannerProvider: ((Tab) -> ChangeBanner.Content?)?
     private var openFilesHandler: (([URL]) -> Void)?
 
+    /// Set by `SessionCoordinator`: a tab is about to be shown (a restored tab not loaded yet loads
+    /// now), its text was edited, its dirty state changed, it was closed, and anything the session
+    /// records changed (tabs, order, active tab, a document's file or format).
+    var onTabWillShow: ((Tab) -> Void)?
+    var onTabTextChange: ((Tab) -> Void)?
+    var onTabDirtyChange: ((Tab) -> Void)?
+    var onTabClosed: ((Tab) -> Void)?
+    var onSessionStateChange: (() -> Void)?
+
     var statusBar: StatusBarView { content.statusBar }
     var activeTextView: EditorTextView? { tabs.active?.view?.text }
 
@@ -127,31 +136,73 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     func newTab(activate: Bool = true) -> Tab {
-        let tab = Tab(untitledName: tabs.nextUntitledName())
+        let tab = makeUntitledTab(name: tabs.nextUntitledName())
+        addTab(tab, activate: activate)
+        return tab
+    }
+
+    /// A new empty tab with the default encoding and line ending, not added yet.
+    func makeUntitledTab(name: String) -> Tab {
+        let tab = Tab(untitledName: name)
         tab.lineEnding = settings.defaultLineEnding == .mixed ? .lf : settings.defaultLineEnding
         if settings.defaultEncoding != "utf-8" {   // the default: no lookup at launch
             tab.encoding = EncodingCatalog.encoding(settingsName: settings.defaultEncoding) ?? .utf8
         }
-        addTab(tab, activate: activate)
         return tab
     }
 
     /// Adds a tab created elsewhere (an opened file) with the same wiring as `newTab`.
     func addTab(_ tab: Tab, activate: Bool) {
+        wire(tab)
+        tabs.add(tab, activate: activate)
+    }
+
+    /// Adds several tabs at once, in order, with one tab-bar update (session restore at launch).
+    func addTabs(_ newTabs: [Tab], activating: Tab?) {
+        for tab in newTabs { wire(tab) }
+        tabs.add(newTabs, activating: activating)
+    }
+
+    private func wire(_ tab: Tab) {
         tab.dirtyTracker.onChange = { [weak self, weak tab] _ in
             guard let self, let tab else { return }
             self.tabDirtyDidChange(tab)
         }
-        tabs.add(tab, activate: activate)
+        tab.lines.onEdit = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.onTabTextChange?(tab)
+        }
     }
 
     /// Closes `tab`, asking first when it has unsaved changes. The last tab is replaced by a new
     /// empty one, so the window always has an editor.
     func requestClose(_ tab: Tab) {
         guard tabs.tab(id: tab.id) != nil, window?.attachedSheet == nil else { return }
-        guard tab.isDirty, tab.fileURL != nil || tab.storage.length > 0, let window else {
+        // A restored tab that hasn't loaded yet has no text in memory, but its buffer may hold some.
+        guard tab.isDirty, tab.fileURL != nil || tab.storage.length > 0 || !tab.isLoaded else {
             return close(tab)
         }
+        promptToSave(tab) { [weak self] decision in
+            guard let self else { return }
+            switch decision {
+            case .saved:
+                // Edits made while a background save ran: ask again rather than lose them.
+                if tab.isDirty { self.requestClose(tab) } else { self.close(tab) }
+            case .discarded:
+                self.close(tab)
+            case .cancelled:
+                break
+            }
+        }
+    }
+
+    enum SaveDecision { case saved, discarded, cancelled }
+
+    /// "Do you want to save the changes…?" for `tab` (shown first): Save (saves, with Save As for an
+    /// untitled tab), Don't Save, or Cancel. A save that fails or is cancelled is `.cancelled`.
+    func promptToSave(_ tab: Tab, completion: @escaping @MainActor (SaveDecision) -> Void) {
+        guard let window, window.attachedSheet == nil else { return completion(.cancelled) }
+        if !window.isVisible { showWindow(nil) }
         if tabs.active !== tab { tabs.activate(tab) }
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes made to “\(tab.title)”?"
@@ -162,22 +213,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         dontSave.keyEquivalent = "d"
         dontSave.keyEquivalentModifierMask = [.command]
         alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
             switch response {
             case .alertFirstButtonReturn:
                 // After the sheet is gone: saving may show a save panel or an error sheet.
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, let save = self.saveHandler else { return }
-                    save(tab) { [weak self] saved in
-                        guard let self, saved else { return }
-                        // Edits made while a background save ran: ask again rather than lose them.
-                        if tab.isDirty { self.requestClose(tab) } else { self.close(tab) }
-                    }
+                    guard let self, let save = self.saveHandler else { return completion(.cancelled) }
+                    save(tab) { saved in completion(saved ? .saved : .cancelled) }
                 }
             case .alertThirdButtonReturn:
-                self.close(tab)
+                completion(.discarded)
             default:
-                break
+                completion(.cancelled)
             }
         }
     }
@@ -192,17 +238,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         tabs.close(tab)
         tab.tearDown()
+        onTabClosed?(tab)
         if wasLast { newTab() }
     }
 
     private func tabsDidChange() {
         if tabs.active !== shownTab { show(tabs.active) }
         refreshTabBar()
+        onSessionStateChange?()
     }
 
     private func tabDirtyDidChange(_ tab: Tab) {
         refreshTabBar()
         if tab === tabs.active { window?.isDocumentEdited = tab.isDirty }
+        onTabDirtyChange?(tab)
+        onSessionStateChange?()
     }
 
     private func refreshTabBar() {
@@ -218,6 +268,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         shownTab = tab
         guard let tab, let window else { return }
+        onTabWillShow?(tab)
         let editor = tab.view ?? makeEditor(for: tab)
         editor.scroll.frame = content.editorContainer.bounds
         content.editorContainer.addSubview(editor.scroll)
@@ -231,6 +282,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// title, status bar, line-command settings, editability, progress bar and banner.
     func tabDidChangeDocument(_ tab: Tab) {
         refreshTabBar()
+        onSessionStateChange?()
         if let view = tab.view {
             configureLineCommands(view.text, for: tab)
             if view.text.isEditable == tab.isLoading { view.text.isEditable = !tab.isLoading }
@@ -295,6 +347,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         editor.scroll.autoresizingMask = [.width, .height]
         editor.text.documentUndoManager = tab.undoManager
         editor.text.onOpenFiles = openFilesHandler
+        editor.text.onUserInput = { [weak tab] in tab?.isTouched = true }
         if tab.forceNoWrap { EditorFactory.applyWrap(false, to: editor) }
 
         let ruler = LineNumberRulerView(textView: editor.text, lines: tab.lines)
@@ -328,6 +381,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // a CRLF or CR break inserted here would save as CR CR LF or as a stray CR. A mixed document is
         // byte-exact; LF is as good a choice as any there.
         text.lineBreak = "\n"
+    }
+
+    /// Scrolls `tab`'s editor to `y` (clamped to the text), or remembers it for when the editor is
+    /// created.
+    func restoreScroll(_ tab: Tab, y: CGFloat) {
+        guard let view = tab.view else {
+            tab.savedScrollY = max(0, y)
+            return
+        }
+        let clip = view.scroll.contentView
+        let origin = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: clip.bounds.origin.x, y: max(0, y)),
+                                                     size: clip.bounds.size)).origin
+        clip.scroll(to: origin)
+        view.scroll.reflectScrolledClipView(clip)
+    }
+
+    // MARK: Window frame
+
+    /// The window frame for the session.
+    var frameDescription: String? { window.map { NSStringFromRect($0.frame) } }
+
+    /// Puts the window where the session left it, if that is still on a screen.
+    func restoreFrame(_ description: String) {
+        guard let window else { return }
+        let frame = NSRectFromString(description)
+        guard frame.width >= 200, frame.height >= 150,
+              NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) else { return }
+        window.setFrame(frame, display: false)
     }
 
     // MARK: Status bar

@@ -23,6 +23,19 @@ final class EditorTextView: NSTextView {
         didSet { needsDisplay = true }
     }
 
+    /// A keystroke or mouse click in the editor.
+    var onUserInput: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        onUserInput?()
+        super.keyDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onUserInput?()
+        super.mouseDown(with: event)
+    }
+
     // MARK: File drops
 
     /// Dropped file URLs open as tabs instead of being inserted; text drags behave as usual.

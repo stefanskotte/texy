@@ -284,6 +284,24 @@ final class DocumentController: NSObject, NSMenuDelegate {
 
     private static let reloadActionName = "Reload"
 
+    /// Session restore: installs a restored tab's text, read and decoded off the main thread, through
+    /// the same path as a large file's background load (first load: undo starts empty, the tab is
+    /// clean, the file is watched). The caller then applies the session's dirty state, stamp and banner.
+    func installRestored(_ loaded: LoadedFile, in tab: Tab, selection: NSRange, scrollY: CGFloat) {
+        guard isOpen(tab) else { return }
+        tab.isLoading = false
+        install(loaded, in: tab, selection: selection)
+        wc.restoreScroll(tab, y: scrollY)
+    }
+
+    /// Restored dirty tab: the text is the user's, not the file's. Sets the stamp the text was based
+    /// on, so the next save checks for conflicts against it, and the banner for what changed since.
+    func markRestoredDirty(_ tab: Tab, stamp: FileStamp?, banner: ChangeBanner.Kind?) {
+        tab.diskStamp = stamp
+        tab.isDirty = true
+        setBanner(banner, on: tab)
+    }
+
     private func replaceText(_ tab: Tab, with new: NSAttributedString) {
         tab.storage.replaceCharacters(in: NSRange(location: 0, length: tab.storage.length), with: new)
         tab.view?.text.didChangeText()
@@ -892,9 +910,9 @@ final class DocumentController: NSObject, NSMenuDelegate {
 
     // MARK: Sheets
 
-    private func alert(_ message: String, info: String = "", buttons: [String] = ["OK"],
-                       style: NSAlert.Style = .warning, accessory: NSView? = nil,
-                       completion: (@MainActor (Int) -> Void)? = nil) {
+    func alert(_ message: String, info: String = "", buttons: [String] = ["OK"],
+               style: NSAlert.Style = .warning, accessory: NSView? = nil,
+               completion: (@MainActor (Int) -> Void)? = nil) {
         presentSheet { window in
             let alert = NSAlert()
             alert.messageText = message

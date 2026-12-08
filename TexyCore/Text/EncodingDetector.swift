@@ -9,15 +9,28 @@ public enum DetectionResult: Sendable, Equatable {
 
 public enum EncodingDetector {
     private static let statisticalLimit = 1 << 20
+    private static let minStatisticalBytes = 32
+    private static let foundationLimit = 256 << 10
 
-    /// Detects the encoding of `data` (spec 7.4): BOM, BOM-less UTF-16, binary check, strict UTF-8,
-    /// then Foundation's statistical detector with all common legacy encodings suggested.
+    /// Detects the encoding of `data` (spec 7.4). Order:
+    /// 1. BOM (UTF-32 before UTF-16),
+    /// 2. BOM-less UTF-16 heuristic,
+    /// 3. binary check (a NUL in the first 8 KB), skipped if a UTF-16/32 BOM was present but failed to decode,
+    /// 4. strict UTF-8 (empty data is UTF-8),
+    /// 5. statistical detection, in this candidate order:
+    ///    a. ICU charset detector candidates with confidence >= 30, highest first,
+    ///    b. Foundation's `stringEncoding(for:)` on a prefix of at most 256 KB with the user's language
+    ///       hints (computed lazily, only if (a) produced nothing; skipped for inputs under 32 bytes,
+    ///       where it is noise and the caller's `fallback` should decide),
+    ///    c. the caller's `fallback`,
+    ///    d. the remaining low-confidence ICU candidates,
+    ///    e. ISO-8859-1, reported as Windows-1252 when the file also decodes losslessly as that.
     ///
-    /// A candidate is only accepted if the whole file decodes with it **losslessly**, the same
-    /// standard `TextCodec.decode` enforces (whole code units, re-encoding reproduces the bytes).
-    /// A failing candidate means "try the next one": statistical result, then `fallback`, then,
-    /// as the final last resort, ISO-8859-1, which maps all 256 bytes and round-trips. Therefore
-    /// a `.text` result always decodes with `TextCodec.decode`; only binary data yields `.binary`.
+    /// Every candidate, BOM results included, is only accepted if the whole file decodes with it
+    /// **losslessly**, the standard `TextCodec.decode` enforces (whole code units, re-encoding
+    /// reproduces the bytes). A failing candidate means "try the next one". ISO-8859-1 maps all 256
+    /// bytes and round-trips, so a `.text` result always decodes with `TextCodec.decode`; only
+    /// binary data yields `.binary`.
     public static func detect(
         _ data: Data,
         fallback: String.Encoding = .windowsCP1252,
@@ -26,33 +39,44 @@ public enum EncodingDetector {
         let bytes = [UInt8](data.prefix(8192))
 
         // 1. BOM (UTF-32 before UTF-16: FF FE 00 00 starts with FF FE).
-        if bytes.starts(with: [0xFF, 0xFE, 0x00, 0x00]) { return .text(encoding: .utf32LittleEndian, hasBOM: true, method: .bom) }
-        if bytes.starts(with: [0x00, 0x00, 0xFE, 0xFF]) { return .text(encoding: .utf32BigEndian, hasBOM: true, method: .bom) }
-        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { return .text(encoding: .utf8, hasBOM: true, method: .bom) }
-        if bytes.starts(with: [0xFF, 0xFE]) { return .text(encoding: .utf16LittleEndian, hasBOM: true, method: .bom) }
-        if bytes.starts(with: [0xFE, 0xFF]) { return .text(encoding: .utf16BigEndian, hasBOM: true, method: .bom) }
+        var bomEncoding: String.Encoding?
+        if bytes.starts(with: [0xFF, 0xFE, 0x00, 0x00]) { bomEncoding = .utf32LittleEndian }
+        else if bytes.starts(with: [0x00, 0x00, 0xFE, 0xFF]) { bomEncoding = .utf32BigEndian }
+        else if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bomEncoding = .utf8 }
+        else if bytes.starts(with: [0xFF, 0xFE]) { bomEncoding = .utf16LittleEndian }
+        else if bytes.starts(with: [0xFE, 0xFF]) { bomEncoding = .utf16BigEndian }
+        if let e = bomEncoding, decodes(data, as: e) { return .text(encoding: e, hasBOM: true, method: .bom) }
 
         // 2. UTF-16 without BOM.
-        if let e = utf16Heuristic(bytes) {
-            if (try? TextCodec.decode(data, encoding: e, hasBOM: false)) != nil {
-                return .text(encoding: e, hasBOM: false, method: .utf16Heuristic)
-            }
+        if let e = utf16Heuristic(bytes), decodes(data, as: e) {
+            return .text(encoding: e, hasBOM: false, method: .utf16Heuristic)
         }
 
-        // 3. Binary.
-        if bytes.contains(0) { return .binary }
+        // 3. Binary (but not UTF-16/32-looking data whose BOM failed, e.g. odd length).
+        if bomEncoding == nil || bomEncoding == .utf8, bytes.contains(0) { return .binary }
 
         // 4. Strict UTF-8 (empty data included).
         if String(data: data, encoding: .utf8) != nil {
             return .text(encoding: .utf8, hasBOM: false, method: .utf8Valid)
         }
 
-        // 5. Statistical detection on a prefix, then verify the whole file.
-        let sample = Data(data.prefix(statisticalLimit))
-        for e in statisticalCandidates(sample, preferredLanguages: preferredLanguages) where decodes(data, as: e) {
+        // 5. Statistical detection.
+        let icu = ICUDetector.candidates(Data(data.prefix(statisticalLimit)))
+        for c in icu where c.confidence >= 30 && decodes(data, as: c.encoding) {
+            return .text(encoding: c.encoding, hasBOM: false, method: .statistical)
+        }
+        // Foundation's detector ignores language hints and is noise on tiny inputs, so below
+        // `minStatisticalBytes` the caller's fallback (normally derived from the language) decides.
+        if data.count >= minStatisticalBytes,
+           let e = foundationStatistical(Data(data.prefix(foundationLimit)), preferredLanguages: preferredLanguages),
+           decodes(data, as: e) {
             return .text(encoding: e, hasBOM: false, method: .statistical)
         }
         if decodes(data, as: fallback) { return .text(encoding: fallback, hasBOM: false, method: .fallback) }
+        for c in icu where c.confidence < 30 && decodes(data, as: c.encoding) {
+            return .text(encoding: c.encoding, hasBOM: false, method: .statistical)
+        }
+        if decodes(data, as: .windowsCP1252) { return .text(encoding: .windowsCP1252, hasBOM: false, method: .fallback) }
         return .text(encoding: .isoLatin1, hasBOM: false, method: .fallback)
     }
 
@@ -73,17 +97,7 @@ public enum EncodingDetector {
         return nil
     }
 
-    /// Candidates in preference order: ICU's charset detector first (it ranks KOI8-R, ISO-8859-x,
-    /// Windows code pages and CJK encodings reliably; Foundation's detector alone mistook KOI8-R for
-    /// ISO-8859-5), then Foundation's detector with the user's languages as hints.
-    private static func statisticalCandidates(_ sample: Data, preferredLanguages: [String]) -> [String.Encoding] {
-        var result: [String.Encoding] = []
-        for e in ICUDetector.candidates(sample) where !result.contains(e) { result.append(e) }
-        if let e = statistical(sample, preferredLanguages: preferredLanguages), !result.contains(e) { result.append(e) }
-        return result
-    }
-
-    private static func statistical(_ sample: Data, preferredLanguages: [String]) -> String.Encoding? {
+    private static func foundationStatistical(_ sample: Data, preferredLanguages: [String]) -> String.Encoding? {
         let suggested = EncodingCatalog.suggested(preferredLanguages: preferredLanguages).map { NSNumber(value: $0.rawValue) }
         var converted: NSString?
         var lossy = ObjCBool(false)
@@ -125,27 +139,31 @@ private enum ICUDetector {
         return API(open: o, close: c, setText: t, detectAll: d, getName: n, getConfidence: f)
     }()
 
-    /// Single-/multi-byte legacy encodings ICU considers plausible, best first.
-    static func candidates(_ data: Data) -> [String.Encoding] {
+    /// Legacy encodings ICU considers plausible, best first, with ICU's confidence (0-100).
+    static func candidates(_ data: Data) -> [(encoding: String.Encoding, confidence: Int32)] {
         guard let api, !data.isEmpty else { return [] }
         var status: Int32 = 0
         guard let det = api.open(&status), status <= 0 else { return [] }
         defer { api.close(det) }
-        data.withUnsafeBytes { raw in
+        // ICU keeps the text pointer without copying: everything that reads it stays inside the closure.
+        return data.withUnsafeBytes { raw -> [(encoding: String.Encoding, confidence: Int32)] in
             api.setText(det, raw.bindMemory(to: CChar.self).baseAddress!, Int32(clamping: data.count), &status)
+            guard status <= 0 else { return [] }
+            var count: Int32 = 0
+            guard let matches = api.detectAll(det, &count, &status), status <= 0 else { return [] }
+            var result: [(encoding: String.Encoding, confidence: Int32)] = []
+            for i in 0..<Int(count) {
+                var st: Int32 = 0
+                let conf = api.getConfidence(matches[i], &st)
+                guard st <= 0, conf >= 10 else { continue }
+                st = 0
+                guard let cName = api.getName(matches[i], &st), st <= 0 else { continue }
+                let name = String(cString: cName)
+                // BOM-less UTF-16/32 and UTF-8 were already handled before this step.
+                if name.hasPrefix("UTF-") || name.contains("_ltr") || name.contains("_rtl") { continue }
+                if let e = EncodingCatalog.encoding(settingsName: name) { result.append((e, conf)) }
+            }
+            return result
         }
-        guard status <= 0 else { return [] }
-        var count: Int32 = 0
-        guard let matches = api.detectAll(det, &count, &status), status <= 0 else { return [] }
-        var result: [String.Encoding] = []
-        for i in 0..<Int(count) {
-            guard api.getConfidence(matches[i], &status) >= 10, status <= 0,
-                  let cName = api.getName(matches[i], &status) else { continue }
-            let name = String(cString: cName)
-            // BOM-less UTF-16/32 and UTF-8 were already handled before this step.
-            if name.hasPrefix("UTF-") || name.contains("_ltr") || name.contains("_rtl") { continue }
-            if let e = EncodingCatalog.encoding(settingsName: name) { result.append(e) }
-        }
-        return result
     }
 }

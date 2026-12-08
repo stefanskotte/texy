@@ -94,4 +94,71 @@ struct EncodingDetectorTests {
         #expect(EncodingCatalog.all.contains { $0.encoding == .windowsCP1251 })
         #expect(EncodingCatalog.info(for: .shiftJIS).script == "Japanese")
     }
+
+    // MARK: Fix round 1
+
+    private func expectDecodes(_ data: Data, _ r: DetectionResult, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard case let .text(e, _, _) = r else { Issue.record("not text", sourceLocation: sourceLocation); return }
+        #expect((try? TextCodec.decode(data, encoding: e, hasBOM: false)) != nil, sourceLocation: sourceLocation)
+    }
+
+    @Test func utf8BOMWithInvalidBytesIsNotBOM() {
+        let d = Data([0xEF, 0xBB, 0xBF, 0x41, 0xFF, 0xFE, 0x42])
+        let r = EncodingDetector.detect(d)
+        expectDecodes(d, r)
+        if case let .text(_, hasBOM, method) = r { #expect(!hasBOM && method != .bom) }
+    }
+
+    @Test func utf16LEBOMWithOddLengthIsNotBOM() {
+        let d = Data([0xFF, 0xFE, 0x68, 0x00, 0x69, 0x00, 0x21])
+        let r = EncodingDetector.detect(d)
+        #expect(r != .binary)
+        expectDecodes(d, r)
+        if case let .text(_, hasBOM, method) = r { #expect(!hasBOM && method != .bom) }
+    }
+
+    @Test func latin1StartingWithYThornIsNotBOM() {
+        // "ÿþ" then normal Latin-1 text, odd total length (so it cannot be UTF-16).
+        let d = "ÿþ Smørrebrød og rødgrød med fløden".data(using: .isoLatin1)!
+        #expect(d.count % 2 == 1)
+        let r = EncodingDetector.detect(d)
+        expectDecodes(d, r)
+        if case let .text(_, hasBOM, method) = r { #expect(!hasBOM && method != .bom) }
+    }
+
+    @Test func shortRussianUsesLanguageHintsAndFallback() throws {
+        let d = try #require("Москва".data(using: .windowsCP1251))
+        guard case let .text(e, _, _) = EncodingDetector.detect(d, fallback: .windowsCP1251, preferredLanguages: ["ru"]) else {
+            Issue.record("not text"); return
+        }
+        #expect(String(data: d, encoding: e) == "Москва")
+    }
+
+    @Test func shortDanishReportsWindows1252() throws {
+        let d = try #require("Smørrebrød".data(using: .windowsCP1252))
+        guard case let .text(e, _, _) = EncodingDetector.detect(d, fallback: .windowsCP1252, preferredLanguages: ["da"]) else {
+            Issue.record("not text"); return
+        }
+        #expect(e == .windowsCP1252)
+        #expect(String(data: d, encoding: e) == "Smørrebrød")
+    }
+
+    @Test func tinyInlineDataDoesNotCrash() {
+        for n in 1...14 {
+            let d = Data((0..<n).map { UInt8(0xC0 &+ UInt8($0)) })
+            expectDecodes(d, EncodingDetector.detect(d))
+        }
+    }
+
+    @Test func largeWindows1251FileIsDetected() throws {
+        var d = Data()
+        let chunk = try #require(Samples.russian.data(using: .windowsCP1251))
+        while d.count <= (1 << 20) + 1000 { d.append(chunk) }
+        let start = Date()
+        let r = EncodingDetector.detect(d, preferredLanguages: ["en"])
+        let t = Date().timeIntervalSince(start)
+        guard case let .text(e, _, _) = r else { Issue.record("not text"); return }
+        #expect(e == .windowsCP1251)
+        #expect(t < 1.0, "took \(t)s")
+    }
 }

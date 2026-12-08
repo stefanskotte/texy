@@ -1,7 +1,9 @@
 import AppKit
 import TexyCore
+import UniformTypeIdentifiers
 
-/// General: reopen session on launch, remember window frame, default encoding and line ending for new files, fallback encoding.
+/// General: reopen session on launch, remember window frame, default encoding and line ending for new
+/// files, fallback encoding, and the default app for text, CSV and log files.
 @MainActor
 final class GeneralPane: SettingsPane {
     private let store: SettingsStore
@@ -10,6 +12,13 @@ final class GeneralPane: SettingsPane {
     private let defaultEncoding = NSPopUpButton()
     private let lineEnding = NSPopUpButton()
     private let fallbackEncoding = NSPopUpButton()
+    /// Default app: a label and a button per offered type, in `DefaultApps.offered` order.
+    private var defaultLabels: [NSTextField] = []
+    private var defaultButtons: [NSButton] = []
+    private var makeAllDefault: NSButton!
+    private let defaultMessage = NSTextField(wrappingLabelWithString: "")
+    /// A change is waiting for macOS (which may be asking the user): buttons stay disabled meanwhile.
+    private var changingDefaults = false
 
     init(store: SettingsStore) {
         self.store = store
@@ -57,15 +66,106 @@ final class GeneralPane: SettingsPane {
         fallbackNote.font = reopenNote.font
         fallbackNote.textColor = .secondaryLabelColor
 
+        var defaultRows: [(String, NSView)] = []
+        for (index, type) in DefaultApps.offered.enumerated() {
+            let label = NSTextField(labelWithString: type.title)
+            let button = NSButton.push("Make Texy the default") { [weak self] in
+                self?.makeDefault([DefaultApps.offered[index]])
+            }
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            let row = NSStackView(views: [label, button])
+            row.spacing = 8
+            defaultLabels.append(label)
+            defaultButtons.append(button)
+            defaultRows.append((index == 0 ? "Default app:" : "", row))
+        }
+        makeAllDefault = .push("Make Texy the default for all") { [weak self] in
+            guard let self else { return }
+            let rows = self.currentDefaults()
+            self.makeDefault(rows.filter(\.canMakeDefault).map(\.type))
+        }
+        defaultMessage.font = reopenNote.font
+        defaultMessage.textColor = .systemRed
+        defaultMessage.preferredMaxLayoutWidth = 380
+        defaultMessage.isHidden = true
+
         let form = makeForm([
             ("On launch:", reopen), ("", reopenNote), ("", rememberFrame),
             ("New files:", defaultEncoding), ("", lineEnding),
             ("Fallback encoding:", fallbackEncoding), ("", fallbackNote),
-        ])
+        ] + defaultRows + [("", makeAllDefault), ("", defaultMessage)])
         form.row(at: 3).topPadding = 12
         form.row(at: 5).topPadding = 12
-        view = makeRoot(height: 255, content: form, centered: true)
+        form.row(at: 7).topPadding = 12
+        view = makeRoot(height: 400, content: form, centered: true)
         refresh()
+    }
+
+    /// The defaults are read here, when the pane is shown, never at launch or while building the view.
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        refreshDefaults()
+    }
+
+    // MARK: Default app
+
+    /// The current default app for each offered type, from Launch Services.
+    private func currentDefaults() -> [DefaultApps.Row] {
+        DefaultApps.rows(texyBundleID: Bundle.main.bundleIdentifier ?? "") { identifier in
+            guard let type = UTType(identifier),
+                  let url = NSWorkspace.shared.urlForApplication(toOpen: type) else { return nil }
+            let bundle = Bundle(url: url)
+            let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
+                ?? url.deletingPathExtension().lastPathComponent
+            return .init(bundleID: bundle?.bundleIdentifier, name: name)
+        }
+    }
+
+    private func refreshDefaults() {
+        let rows = currentDefaults()
+        for (row, (label, button)) in zip(rows, zip(defaultLabels, defaultButtons)) {
+            label.stringValue = row.label
+            button.isEnabled = row.canMakeDefault && !changingDefaults
+        }
+        makeAllDefault.isEnabled = !DefaultApps.allTexy(rows) && !changingDefaults
+    }
+
+    /// Asks Launch Services to make Texy the default for `types`, one after another (macOS may ask
+    /// the user to confirm each). The labels are read again afterwards, whatever happened.
+    private func makeDefault(_ types: [DefaultApps.FileType]) {
+        guard !types.isEmpty, !changingDefaults else { return }
+        changingDefaults = true
+        defaultMessage.isHidden = true
+        refreshDefaults()
+        Task { @MainActor [weak self] in
+            var failed: [DefaultApps.FileType] = []
+            var reason: String?
+            for type in types {
+                guard let uttype = UTType(type.identifier) else { failed.append(type); continue }
+                if let error = await Self.setDefault(uttype) {
+                    failed.append(type)
+                    reason = reason ?? error.localizedDescription
+                }
+            }
+            guard let self else { return }
+            self.changingDefaults = false
+            if let message = DefaultApps.failureMessage(for: failed) {
+                self.defaultMessage.stringValue = reason.map { "\(message) \($0)" } ?? message
+                self.defaultMessage.isHidden = false
+            }
+            self.refreshDefaults()
+        }
+    }
+
+    /// One change; nil on success. The completion handler may run on any thread.
+    private static func setDefault(_ type: UTType) async -> Error? {
+        await withCheckedContinuation { continuation in
+            NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpen: type) { error in
+                continuation.resume(returning: error)
+            }
+        }
     }
 
     override func refresh() {

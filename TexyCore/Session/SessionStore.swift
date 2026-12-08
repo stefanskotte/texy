@@ -12,7 +12,7 @@ public enum SessionLoadResult: Equatable, Sendable {
     case corrupt(renamedTo: URL?)
 }
 
-/// Persists the tab session (`session.json`) and per-tab unsaved buffers (`<uuid>.txt`).
+/// Persists the tab session (`session.json`) and per-tab unsaved buffers (`buffers/<uuid>.txt`).
 public final class SessionStore: BufferWriting, Sendable {
     public let root: URL
 

@@ -183,4 +183,23 @@ struct AutosaveSchedulerTests {
         #expect(w.calls.count == 2 && w.calls[1].1 == "keep me")
         #expect(results == [false, true])
     }
+
+    @Test func cancelDuringFlightSilencesAndSkipsRewrite() async {
+        let w = FakeWriter()
+        w.error = Boom()
+        let gate = DispatchSemaphore(value: 0)
+        w.gate = gate
+        var results: [UUID] = []
+        let s = AutosaveScheduler(delay: .milliseconds(10), writer: w) { id, _ in results.append(id) }
+        let id = UUID()
+        s.bufferDidChange(id: id) { "gone" }
+        await waitUntil { w.started >= 1 }
+        s.cancel(id: id)
+        gate.signal()
+        await waitUntil { w.calls.count >= 1 }
+        s.flushAllSync()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(w.calls.count == 1) // only the original, failed write
+        #expect(results.isEmpty)
+    }
 }

@@ -37,6 +37,8 @@ public final class AutosaveScheduler {
     public func cancel(id: UUID) {
         timers.removeValue(forKey: id)?.cancel()
         pending.removeValue(forKey: id)
+        // Supersede any in-flight write: its late completion stays silent and flush skips this id.
+        inFlight.removeValue(forKey: id)
     }
 
     private func schedule(_ id: UUID) {

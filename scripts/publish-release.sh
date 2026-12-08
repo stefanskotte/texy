@@ -60,6 +60,12 @@ DMG="$ROOT/build/release/Texy-$VERSION.dmg"
 # key is exported by generate_keys (which created it, so has access) to a private temp file that is
 # removed straight after signing.
 KEYDIR="$(mktemp -d)"
+NOTES_HTML=""
+# Whatever ends the script (an error, Ctrl-C, a kill), the exported key and the notes file go.
+cleanup() { rm -rf "$KEYDIR"; [ -z "$NOTES_HTML" ] || rm -f "$NOTES_HTML"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 chmod 700 "$KEYDIR"
 "$TOOLS/bin/generate_keys" --account "$KEY_ACCOUNT" -x "$KEYDIR/key" >/dev/null || { rm -rf "$KEYDIR"; fail "could not export the Sparkle key"; }
 SIGNATURE="$("$TOOLS/bin/sign_update" --ed-key-file "$KEYDIR/key" -p "$DMG")" || SIGNATURE=""
@@ -79,8 +85,7 @@ gh release create "v$VERSION" "$DMG" -R "$REPO" --title "$NAME" --notes-file "$N
 
 URL="https://github.com/$REPO/releases/download/v$VERSION/Texy-$VERSION.dmg"
 PAGE="https://github.com/$REPO/releases/tag/v$VERSION"
-NOTES_HTML="$(mktemp)"
-trap 'rm -f "$NOTES_HTML"' EXIT
+NOTES_HTML="$(mktemp)"   # removed by cleanup (trap above)
 gh api -X POST /markdown -f mode=gfm -f context="$REPO" -F text=@"$NOTES" >"$NOTES_HTML"
 
 echo "** Checking the uploaded DMG"

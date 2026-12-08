@@ -89,23 +89,24 @@ public struct Keymap: Sendable {
         return Keymap(shortcuts: shortcuts, issues: issues)
     }
 
-    /// Minimal user file that resolves to `desired`. Commands missing from `desired` keep their defaults.
+    /// Minimal user file that resolves to `desired` with no issues. Commands missing from `desired` keep their
+    /// defaults. Output order: `null` entries (sorted by combo), then binds (sorted by command id).
     public static func diff(catalog: [CommandSpec], desired: [CommandID: [KeyCombo]]) -> [KeyBindingEntry] {
-        let reassigned = Set(desired.filter { id, _ in
-            catalog.first { $0.id == id }.map { $0.defaultKeys != desired[id] } ?? false
-        }.values.flatMap { $0 })
-        var entries: [KeyBindingEntry] = []
-        for spec in catalog.sorted(by: { $0.id.rawValue < $1.id.rawValue }) {
-            guard let want = desired[spec.id], want != spec.defaultKeys else { continue }
-            if want.isEmpty {
-                for combo in spec.defaultKeys where !reassigned.contains(combo) {
-                    entries.append(KeyBindingEntry(keys: combo.description, command: nil))
-                }
-            } else {
-                for combo in want {
-                    entries.append(KeyBindingEntry(keys: combo.description, command: spec.id.rawValue))
-                }
+        var effective: [CommandID: [KeyCombo]] = [:]
+        for spec in catalog { effective[spec.id] = desired[spec.id] ?? spec.defaultKeys }
+
+        var nullCombos = Set<String>()
+        for spec in catalog where effective[spec.id] != spec.defaultKeys {
+            for combo in spec.defaultKeys where effective[spec.id]?.contains(combo) != true {
+                let takenElsewhere = catalog.contains { $0.id != spec.id && effective[$0.id]?.contains(combo) == true }
+                // An emptied command has no bind entry to replace its defaults, so it needs explicit nulls.
+                if takenElsewhere || effective[spec.id]?.isEmpty == true { nullCombos.insert(combo.description) }
             }
+        }
+        var entries = nullCombos.sorted().map { KeyBindingEntry(keys: $0, command: nil) }
+        for spec in catalog.sorted(by: { $0.id.rawValue < $1.id.rawValue }) {
+            guard let want = effective[spec.id], want != spec.defaultKeys, !want.isEmpty else { continue }
+            for combo in want { entries.append(KeyBindingEntry(keys: combo.description, command: spec.id.rawValue)) }
         }
         return entries
     }

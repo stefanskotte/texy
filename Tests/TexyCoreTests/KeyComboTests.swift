@@ -27,6 +27,12 @@ import Foundation
         #expect(KeyCombo("cmd+,")?.key == ",")
     }
 
+    @Test func returnIsEnter() {
+        #expect(KeyCombo("cmd+return") == KeyCombo("cmd+enter"))
+        #expect(KeyCombo("return")?.key == "enter")
+        #expect(KeyCombo("cmd+return")?.description == "cmd+enter")
+    }
+
     @Test func rejectsGarbage() {
         #expect(KeyCombo("cmd+") == nil)
         #expect(KeyCombo("hyper+x") == nil)
@@ -74,8 +80,8 @@ import Foundation
 
     @Test func displayStrings() {
         #expect(KeyCombo("cmd+k")?.displayString == "⌘K")
-        #expect(KeyCombo("cmd+shift+s")?.displayString == "⌘⇧S")
-        #expect(KeyCombo("cmd+ctrl+alt+shift+up")?.displayString == "⌘⌃⌥⇧↑")
+        #expect(KeyCombo("cmd+shift+s")?.displayString == "⇧⌘S")
+        #expect(KeyCombo("cmd+ctrl+alt+shift+up")?.displayString == "⌃⌥⇧⌘↑")
         #expect(KeyCombo("cmd+,")?.displayString == "⌘,")
     }
 

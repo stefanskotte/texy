@@ -82,17 +82,56 @@ import Foundation
         #expect(Keymap.diff(catalog: CommandCatalog.all, desired: [:]).isEmpty)
     }
 
-    @Test func diffRoundTrips() {
-        var desired = Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.defaultKeys) })
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
-        desired[.agentOpen] = [combo("cmd+alt+j"), combo("cmd+shift+j")]
-        desired[.lineDelete] = []                       // removed, nothing else takes it
-        desired[.viewToggleLineNumbers] = [combo("cmd+shift+k")] // takes a freed default
+    func defaultsMap() -> [CommandID: [KeyCombo]] {
+        Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.defaultKeys) })
+    }
+
+    func assertRoundTrip(_ desired: [CommandID: [KeyCombo]], sourceLocation: SourceLocation = #_sourceLocation) {
+        var full = defaultsMap()
+        for (k, v) in desired { full[k] = v }
         let entries = Keymap.diff(catalog: CommandCatalog.all, desired: desired)
         let km = Keymap.resolve(catalog: CommandCatalog.all, user: entries)
-        for spec in CommandCatalog.all {
-            #expect(km.shortcuts[spec.id] == desired[spec.id], "\(spec.id.rawValue)")
-        }
+        #expect(km.shortcuts == full, sourceLocation: sourceLocation)
+        #expect(km.issues.isEmpty, "\(km.issues)", sourceLocation: sourceLocation)
+        // Nulls come first.
+        let firstBind = entries.firstIndex { $0.command != nil } ?? entries.count
+        #expect(entries[firstBind...].allSatisfy { $0.command != nil }, sourceLocation: sourceLocation)
+    }
+
+    @Test func diffRoundTrips() {
+        var desired = defaultsMap()
+        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.agentOpen] = [combo("cmd+alt+j"), combo("cmd+shift+j")]
+        desired[.lineDelete] = []
+        desired[.viewToggleLineNumbers] = [combo("cmd+shift+k")]
+        assertRoundTrip(desired)
+    }
+
+    @Test func diffEmptiedCommandHandsDefaultToAnother() {
+        assertRoundTrip([.lineDelete: [], .viewToggleLineNumbers: [combo("cmd+shift+k")]])
+    }
+
+    @Test func diffSwapsDefaults() {
+        assertRoundTrip([.fileSave: [combo("cmd+o")], .fileOpen: [combo("cmd+s")]])
+    }
+
+    @Test func diffOwnerRebindsWhileDefaultGoesElsewhere() {
+        assertRoundTrip([.lineDelete: [combo("cmd+alt+d")], .viewToggleLineNumbers: [combo("cmd+shift+k")]])
+    }
+
+    @Test func diffOrdersNullsBeforeBinds() {
+        var desired = defaultsMap()
+        desired[.fileSave] = [combo("cmd+o")]
+        desired[.fileOpen] = [combo("cmd+s")]
+        let entries = Keymap.diff(catalog: CommandCatalog.all, desired: desired)
+        #expect(entries == [entry("cmd+o", nil), entry("cmd+s", nil),
+                            entry("cmd+s", "file.open"), entry("cmd+o", "file.save")])
+    }
+
+    @Test func nullThenBindOfSameComboHasNoIssue() {
+        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [entry("cmd+k", nil), entry("cmd+k", "line.delete")])
+        #expect(km.issues.isEmpty)
+        #expect(km.command(for: combo("cmd+k")) == .lineDelete)
     }
 
     @Test func diffEmitsNullForRemovedUnreassignedDefault() {

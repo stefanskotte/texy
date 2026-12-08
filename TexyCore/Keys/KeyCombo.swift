@@ -52,7 +52,7 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
         } else if !Self.namedKeys.contains(keyPart) {
             return nil
         }
-        self.init(modifiers: mods, key: keyPart)
+        self.init(modifiers: mods, key: keyPart == "return" ? "enter" : keyPart)
     }
 
     public var description: String {
@@ -105,10 +105,10 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
     /// Glyph form for UI, e.g. `⌘⇧S`.
     public var displayString: String {
         var s = ""
-        if modifiers.contains(.cmd) { s += "⌘" }
         if modifiers.contains(.ctrl) { s += "⌃" }
         if modifiers.contains(.alt) { s += "⌥" }
         if modifiers.contains(.shift) { s += "⇧" }
+        if modifiers.contains(.cmd) { s += "⌘" }
         switch key {
         case "up": s += "↑"
         case "down": s += "↓"

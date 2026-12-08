@@ -76,14 +76,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         h[.fileNew] = { [weak self] in
-            guard let self, let wc = self.windowController else { return }
-            wc.showWindow(nil)
+            guard let self, let wc = self.windowController, wc.window?.attachedSheet == nil else { return }
+            wc.showWindow(nil)   // also brings back a window closed with its close button
             wc.newTab()
         }
+        enabled[.fileNew] = { [weak self] in self?.windowController?.window?.attachedSheet == nil }
         h[.fileClose] = { [weak self] in
-            guard let wc = self?.windowController, let tab = wc.tabs.active else { return }
+            guard let wc = self?.windowController, wc.acceptsCommands, let tab = wc.tabs.active else { return }
             wc.requestClose(tab)
         }
+        enabled[.fileClose] = { [weak self] in self?.windowController?.acceptsCommands ?? false }
 
         // Line commands act on the active editor.
         func editor(_ id: CommandID, _ body: @escaping (EditorTextView) -> Void) {
@@ -99,7 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor(.lineMoveDown) { $0.moveLine(up: false) }
         editor(.editIndent) { $0.indent() }
         editor(.editOutdent) { $0.outdent() }
-        h[.gotoLine] = { [weak self] in self?.windowController?.goToLine() }
+        h[.gotoLine] = { [weak self] in
+            guard let wc = self?.windowController, wc.editorAvailable else { return }
+            wc.goToLine()
+        }
         enabled[.gotoLine] = { [weak self] in self?.windowController?.editorAvailable ?? false }
 
         h[.viewToggleWrap] = { [weak self] in self?.windowController?.toggleWordWrap() }
@@ -110,17 +115,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         router.states[.viewToggleWrap] = { [weak self] in self?.windowController?.wordWrap ?? false }
         router.states[.viewToggleLineNumbers] = { [weak self] in self?.windowController?.showsLineNumbers ?? false }
 
-        h[.tabNext] = { [weak self] in self?.windowController?.tabs.next() }
-        h[.tabPrevious] = { [weak self] in self?.windowController?.tabs.previous() }
+        func tabs(_ id: CommandID, _ body: @escaping (TabManager) -> Void) {
+            h[id] = { [weak self] in
+                guard let wc = self?.windowController, wc.acceptsCommands else { return }
+                body(wc.tabs)
+            }
+        }
+        tabs(.tabNext) { $0.next() }
+        tabs(.tabPrevious) { $0.previous() }
         let gotos: [CommandID] = [.tabGoto1, .tabGoto2, .tabGoto3, .tabGoto4, .tabGoto5, .tabGoto6, .tabGoto7,
                                   .tabGoto8, .tabGoto9]
         for (index, id) in gotos.enumerated() {
-            h[id] = { [weak self] in self?.windowController?.tabs.goto(index: index) }
+            tabs(id) { $0.goto(index: index) }
         }
         for id in [CommandID.tabNext, .tabPrevious] + gotos {
             enabled[id] = { [weak self] in
                 guard let wc = self?.windowController else { return false }
-                return wc.tabs.tabs.count > 1 && wc.window?.attachedSheet == nil
+                return wc.tabs.tabs.count > 1 && wc.acceptsCommands
             }
         }
 

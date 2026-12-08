@@ -63,25 +63,33 @@ struct LineCommandsTests {
 
     // MARK: Delete
 
-    @Test func deleteMiddleLine() {
+    @Test func deleteOnEmptyDocumentIsNil() {
+        #expect(LineCommands.delete(in: "", selection: r(0)) == nil)
+    }
+
+    @Test func indentWhenEveryTouchedLineIsEmptyIsNil() {
+        #expect(LineCommands.indent(in: "\n\n\n", selection: r(0, 2), unit: "\t") == nil)
+    }
+
+    @Test func deleteMiddleLine() throws {
         let text = "one\ntwo\nthree"
-        let e = LineCommands.delete(in: text as NSString, selection: r(5))
+        let e = try #require(LineCommands.delete(in: text as NSString, selection: r(5)))
         #expect(apply(e, to: text) == "one\nthree")
         #expect(e.selection == r(4))
     }
 
-    @Test func deleteLastLineRemovesPrecedingBreak() {
+    @Test func deleteLastLineRemovesPrecedingBreak() throws {
         let text = "one\ntwo"
-        let e = LineCommands.delete(in: text as NSString, selection: r(6))
+        let e = try #require(LineCommands.delete(in: text as NSString, selection: r(6)))
         #expect(apply(e, to: text) == "one")
         #expect(e.selection == r(0))
     }
 
-    @Test func deleteSelectedLinesAndOnlyLine() {
+    @Test func deleteSelectedLinesAndOnlyLine() throws {
         let text = "a\nb\nc"
-        let e = LineCommands.delete(in: text as NSString, selection: r(1, 2))
+        let e = try #require(LineCommands.delete(in: text as NSString, selection: r(1, 2)))
         #expect(apply(e, to: text) == "c")
-        let only = LineCommands.delete(in: "solo", selection: r(2))
+        let only = try #require(LineCommands.delete(in: "solo", selection: r(2)))
         #expect(apply(only, to: "solo") == "")
         #expect(only.selection == r(0))
     }
@@ -140,22 +148,22 @@ struct LineCommandsTests {
 
     // MARK: Indent / outdent
 
-    @Test func indentCaretLine() {
+    @Test func indentCaretLine() throws {
         let text = "ab\ncd"
-        let e = LineCommands.indent(in: text as NSString, selection: r(4), unit: "\t")
+        let e = try #require(LineCommands.indent(in: text as NSString, selection: r(4), unit: "\t"))
         #expect(apply(e, to: text) == "ab\n\tcd")
         #expect(e.selection == r(5))
     }
 
-    @Test func indentSkipsEmptyLinesInMultiLineSelection() {
+    @Test func indentSkipsEmptyLinesInMultiLineSelection() throws {
         let text = "a\n\nb\n"
-        let e = LineCommands.indent(in: text as NSString, selection: r(0, 4), unit: "  ")
+        let e = try #require(LineCommands.indent(in: text as NSString, selection: r(0, 4), unit: "  "))
         #expect(apply(e, to: text) == "  a\n\n  b\n")
         #expect(e.selection == r(0, 8))
     }
 
-    @Test func indentSingleEmptyLine() {
-        let e = LineCommands.indent(in: "", selection: r(0), unit: "\t")
+    @Test func indentSingleEmptyLine() throws {
+        let e = try #require(LineCommands.indent(in: "", selection: r(0), unit: "\t"))
         #expect(apply(e, to: "") == "\t")
         #expect(e.selection == r(1))
     }
@@ -179,9 +187,9 @@ struct LineCommandsTests {
         #expect(LineCommands.outdent(in: "abc\ndef", selection: r(0, 5), tabSize: 4) == nil)
     }
 
-    @Test func editTouchesOnlyTheBlock() {
+    @Test func editTouchesOnlyTheBlock() throws {
         let text = "keep\nx\nkeep"
-        let e = LineCommands.delete(in: text as NSString, selection: r(5))
+        let e = try #require(LineCommands.delete(in: text as NSString, selection: r(5)))
         #expect(e.range == r(5, 2))
     }
 }

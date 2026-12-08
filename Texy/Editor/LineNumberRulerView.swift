@@ -59,19 +59,21 @@ final class LineNumberRulerView: NSRulerView {
 
     // MARK: Index maintenance
 
-    /// The index is already updated: `DocumentLines` is the storage's delegate, which runs before
-    /// this notification.
+    /// `NSTextStorage` posts this notification *before* it calls its delegate, so the document's
+    /// `LineIndex` (updated by `DocumentLines` in the delegate call) is still the pre-edit one here.
+    /// Nothing reads it now: drawing happens later, and the gutter width is checked in a deferred
+    /// block, after the edit (and the index update) has finished.
     @objc private func storageDidProcessEditing(_ note: Notification) {
         guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
         needsDisplay = true
         // Changing the thickness re-tiles the scroll view and resizes the text view, which must not
-        // happen while the storage is still processing the edit: defer it to after the edit.
-        if neededDigits != digits, !thicknessUpdatePending {
-            thicknessUpdatePending = true
-            DispatchQueue.main.async { [weak self] in
-                self?.thicknessUpdatePending = false
-                self?.updateThickness()
-            }
+        // happen while the storage is still processing the edit; `updateThickness` does nothing
+        // when the digit count is unchanged.
+        guard !thicknessUpdatePending else { return }
+        thicknessUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.thicknessUpdatePending = false
+            self?.updateThickness()
         }
     }
 

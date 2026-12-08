@@ -88,6 +88,12 @@ public enum LineCommands {
         return text.character(at: end - 1) == 0x0D ? end - 1 : end
     }
 
+    /// nil when the edit would not change the text (no undo step, no dirty mark).
+    private static func changing(_ edit: LineEdit, in text: NSString) -> LineEdit? {
+        guard edit.replacement.utf16.count == edit.range.length else { return edit }
+        return text.substring(with: edit.range) == edit.replacement ? nil : edit
+    }
+
     private static func shifted(_ range: NSRange, by delta: Int) -> NSRange {
         NSRange(location: range.location + delta, length: range.length)
     }
@@ -111,7 +117,8 @@ public enum LineCommands {
     }
 
     /// Removes the touched lines; the caret goes to the start of the line that takes their place.
-    public static func delete(in text: NSString, selection: NSRange) -> LineEdit {
+    /// nil on an empty document.
+    public static func delete(in text: NSString, selection: NSRange) -> LineEdit? {
         var block = lineBlock(in: text, selection: selection)
         if NSMaxRange(block) == text.length, lastContentEnd(text, block) == NSMaxRange(block), block.location > 0 {
             // The last line has no terminator: also remove the previous line's terminator.
@@ -120,7 +127,8 @@ public enum LineCommands {
             block = NSRange(location: previousContentEnd, length: NSMaxRange(block) - previousContentEnd)
             return LineEdit(range: block, replacement: "", selection: NSRange(location: previousStart, length: 0))
         }
-        return LineEdit(range: block, replacement: "", selection: NSRange(location: block.location, length: 0))
+        return changing(LineEdit(range: block, replacement: "", selection: NSRange(location: block.location, length: 0)),
+                        in: text)
     }
 
     /// Swaps the touched lines with the line above; nil on the first line.
@@ -164,8 +172,8 @@ public enum LineCommands {
     }
 
     /// Inserts `unit` at the start of each touched line; empty lines are skipped when several lines
-    /// are touched.
-    public static func indent(in text: NSString, selection: NSRange, unit: String) -> LineEdit {
+    /// are touched. nil when nothing would be indented (every touched line is empty).
+    public static func indent(in text: NSString, selection: NSRange, unit: String) -> LineEdit? {
         let block = lineBlock(in: text, selection: selection)
         let starts = lineStarts(in: text, block: block)
         let unitLength = unit.utf16.count
@@ -194,7 +202,7 @@ public enum LineCommands {
             let e = map(NSMaxRange(selection), inclusive: false)
             newSelection = NSRange(location: s, length: e - s)
         }
-        return LineEdit(range: block, replacement: result, selection: newSelection)
+        return changing(LineEdit(range: block, replacement: result, selection: newSelection), in: text)
     }
 
     /// Removes one level of indentation (a tab, or up to `tabSize` spaces) from each touched line;

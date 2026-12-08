@@ -4,8 +4,11 @@ import TexyCore
 /// The line index of one document, kept current from each edit. Owned by the tab, read by the
 /// line-number ruler, the status bar and Go to Line.
 ///
-/// It is the text storage's delegate, so the index is updated in `didProcessEditing` before any
-/// `didProcessEditingNotification` observer (the ruler) runs.
+/// It is the text storage's delegate and updates the index in `textStorage(_:didProcessEditing:…)`.
+/// Ordering: `NSTextStorage.processEditing` posts `didProcessEditingNotification` *before* it calls
+/// that delegate method, so notification observers still see the pre-edit index. Read the index only
+/// after the edit has finished (e.g. on `NSText.didChangeNotification`, which comes later, or in a
+/// deferred block), never from `didProcessEditingNotification`.
 @MainActor
 final class DocumentLines: NSObject, NSTextStorageDelegate {
     private(set) var index: LineIndex

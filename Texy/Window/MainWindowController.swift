@@ -120,6 +120,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Closes `tab`, asking first when it has unsaved changes. The last tab is replaced by a new
     /// empty one, so the window always has an editor.
     func requestClose(_ tab: Tab) {
+        guard tabs.tab(id: tab.id) != nil, window?.attachedSheet == nil else { return }
         guard tab.isDirty, tab.fileURL != nil || tab.storage.length > 0, let window else {
             return close(tab)
         }
@@ -147,6 +148,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func close(_ tab: Tab) {
+        guard tabs.tab(id: tab.id) != nil else { return }   // already closed (e.g. a second prompt)
         let wasLast = tabs.tabs.count == 1
         if shownTab === tab { shownTab = nil }
         if let text = tab.view?.text {
@@ -351,8 +353,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// True when the active editor can take a command (no sheet is up).
-    var editorAvailable: Bool { activeTextView != nil && window?.attachedSheet == nil }
+    /// True when the window is on screen and no sheet is up: tab and editor commands may run.
+    /// (The window is kept after its close button, so a closed window must not take commands.)
+    var acceptsCommands: Bool { window?.isVisible == true && window?.attachedSheet == nil }
+
+    /// True when the active editor can take a command.
+    var editorAvailable: Bool { activeTextView != nil && acceptsCommands }
 
     // MARK: NSWindowDelegate
 

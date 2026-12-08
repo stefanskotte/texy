@@ -26,6 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var reportedKeymapProblem: String?
     private var reportedSettingsProblem: String?
 
+    // Texy restores its own session; AppKit's window restoration stays out of it.
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+    func application(_ app: NSApplication, shouldSaveApplicationState coder: NSCoder) -> Bool { false }
+    func application(_ app: NSApplication, shouldRestoreApplicationState coder: NSCoder) -> Bool { false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         StartupMetrics.mark("didFinishLaunching")
         // settings.json is small; reading it here (not after the frame) means the first frame already
@@ -37,7 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Reads session.json only: the restored tabs show their titles, and an empty page is in front.
         let session = SessionCoordinator(store: SessionStore(root: Self.supportDirectory), windowController: controller)
         self.session = session
-        session.restore(reopen: store.settings.reopenSessionOnLaunch)
+        session.restore(reopen: store.settings.reopenSessionOnLaunch,
+                        rememberFrame: store.settings.rememberWindowFrame)
         guard let text = controller.activeTextView, let window = controller.window else {
             preconditionFailure("the first tab must have an editor")   // never wait forever in --measure-startup
         }

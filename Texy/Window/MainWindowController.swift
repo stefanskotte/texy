@@ -111,6 +111,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                               backing: .buffered, defer: false)
         window.title = "Texy"
         window.isReleasedWhenClosed = false
+        window.isRestorable = false   // Texy restores its own window (SessionCoordinator)
         window.tabbingMode = .disallowed   // Texy has its own tabs
         window.center()
         content = MainContentView(frame: frame)
@@ -436,12 +437,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The window frame for the session.
     var frameDescription: String? { window.map { NSStringFromRect($0.frame) } }
 
-    /// Puts the window where the session left it, if that is still on a screen.
+    /// Puts the window where the session left it, moved and shrunk onto the screens that exist now.
     func restoreFrame(_ description: String) {
-        guard let window else { return }
-        let frame = NSRectFromString(description)
-        guard frame.width >= 200, frame.height >= 150,
-              NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) else { return }
+        guard let window,
+              let frame = WindowFrameFit.fit(NSRectFromString(description), screens: NSScreen.screens.map(\.visibleFrame))
+        else { return }
         window.setFrame(frame, display: false)
     }
 

@@ -38,6 +38,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var wordWrap: Bool
     public var showLineNumbers: Bool
     public var reopenSessionOnLaunch: Bool
+    public var rememberWindowFrame: Bool
     /// IANA name, see `EncodingCatalog`.
     public var defaultEncoding: String
     public var fallbackEncoding: String
@@ -54,6 +55,7 @@ public struct Settings: Codable, Equatable, Sendable {
         wordWrap: Bool = false,
         showLineNumbers: Bool = true,
         reopenSessionOnLaunch: Bool = true,
+        rememberWindowFrame: Bool = true,
         defaultEncoding: String = "utf-8",
         fallbackEncoding: String = "windows-1252",
         defaultLineEnding: LineEnding = .lf,
@@ -67,6 +69,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.wordWrap = wordWrap
         self.showLineNumbers = showLineNumbers
         self.reopenSessionOnLaunch = reopenSessionOnLaunch
+        self.rememberWindowFrame = rememberWindowFrame
         self.defaultEncoding = defaultEncoding
         self.fallbackEncoding = fallbackEncoding
         self.defaultLineEnding = defaultLineEnding
@@ -76,7 +79,7 @@ public struct Settings: Codable, Equatable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case fontName, fontSize, tabSize, insertSpaces, wordWrap, showLineNumbers
-        case reopenSessionOnLaunch, defaultEncoding, fallbackEncoding, defaultLineEnding
+        case reopenSessionOnLaunch, rememberWindowFrame, defaultEncoding, fallbackEncoding, defaultLineEnding
         case theme, agent
     }
 
@@ -90,6 +93,7 @@ public struct Settings: Codable, Equatable, Sendable {
         wordWrap = try c.decodeIfPresent(Bool.self, forKey: .wordWrap) ?? d.wordWrap
         showLineNumbers = try c.decodeIfPresent(Bool.self, forKey: .showLineNumbers) ?? d.showLineNumbers
         reopenSessionOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .reopenSessionOnLaunch) ?? d.reopenSessionOnLaunch
+        rememberWindowFrame = try c.decodeIfPresent(Bool.self, forKey: .rememberWindowFrame) ?? d.rememberWindowFrame
         defaultEncoding = try c.decodeIfPresent(String.self, forKey: .defaultEncoding) ?? d.defaultEncoding
         fallbackEncoding = try c.decodeIfPresent(String.self, forKey: .fallbackEncoding) ?? d.fallbackEncoding
         defaultLineEnding = try c.decodeIfPresent(LineEnding.self, forKey: .defaultLineEnding) ?? d.defaultLineEnding

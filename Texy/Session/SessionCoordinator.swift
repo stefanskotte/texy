@@ -62,14 +62,14 @@ final class SessionCoordinator {
     // MARK: Launch
 
     /// Before the first frame: no buffer or file is read here.
-    func restore(reopen: Bool) {
+    func restore(reopen: Bool, rememberFrame: Bool) {
         self.reopen = reopen
         var restored: [Tab] = []
         sessionDateAtLaunch = store.sessionModificationDate()
         load = store.loadSession()
         if case let .loaded(snapshot) = load {
             // With "reopen" off, unsaved text still comes back (`RestoreScope`).
-            let scope = RestoreScope.decide(snapshot, reopen: reopen)
+            let scope = RestoreScope.decide(snapshot, reopen: reopen, rememberFrame: rememberFrame)
             restored = scope.records.map(placeholder(for:))
             restoredActiveID = scope.activeID
             if scope.restoresFrame, let frame = snapshot.windowFrame { wc.restoreFrame(frame) }

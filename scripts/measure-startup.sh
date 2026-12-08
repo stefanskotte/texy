@@ -35,10 +35,10 @@ run_once() {
   if [ "$ls_mode" = 1 ]; then
     : > "$log"
     open -W -n --env TEXY_STARTUP_LOG="$log" ${TEXY_SUPPORT_DIR:+--env TEXY_SUPPORT_DIR="$TEXY_SUPPORT_DIR"} \
-      "$app" --args --measure-startup
+      "$app" --args --measure-startup -ApplePersistenceIgnoreState YES
     grep '^startup_ms=' "$log" | tail -1
   else
-    "$bin" --measure-startup | grep '^startup_ms='
+    "$bin" --measure-startup -ApplePersistenceIgnoreState YES | grep '^startup_ms='
   fi
 }
 

@@ -160,6 +160,17 @@ import Foundation
         #expect(a.systemPromptExtra == "")
     }
 
+    @Test func rememberWindowFrameDefaultsTrueAndRoundTrips() throws {
+        #expect(Settings().rememberWindowFrame)
+        let old = try JSONDecoder().decode(Settings.self, from: Data("{\"fontSize\": 14}".utf8))
+        #expect(old.rememberWindowFrame)
+        var off = Settings()
+        off.rememberWindowFrame = false
+        let data = try JSONEncoder().encode(off)
+        #expect(String(decoding: data, as: UTF8.self).contains("\"rememberWindowFrame\":false"))
+        #expect(try JSONDecoder().decode(Settings.self, from: data).rememberWindowFrame == false)
+    }
+
     @Test func settingsDefaults() {
         let s = Settings()
         #expect(s.fontName == "SFMono-Regular")

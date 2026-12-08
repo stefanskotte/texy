@@ -1,11 +1,12 @@
 import AppKit
 import TexyCore
 
-/// General: reopen session on launch, default encoding and line ending for new files, fallback encoding.
+/// General: reopen session on launch, remember window frame, default encoding and line ending for new files, fallback encoding.
 @MainActor
 final class GeneralPane: SettingsPane {
     private let store: SettingsStore
     private var reopen: NSButton!
+    private var rememberFrame: NSButton!
     private let defaultEncoding = NSPopUpButton()
     private let lineEnding = NSPopUpButton()
     private let fallbackEncoding = NSPopUpButton()
@@ -22,6 +23,9 @@ final class GeneralPane: SettingsPane {
     override func loadView() {
         reopen = .checkbox("Reopen files from the last session") { [weak self] on in
             self?.save { $0.reopenSessionOnLaunch = on }
+        }
+        rememberFrame = .checkbox("Remember window size and position") { [weak self] on in
+            self?.save { $0.rememberWindowFrame = on }
         }
         let reopenNote = NSTextField(wrappingLabelWithString:
             "Unsaved and untitled tabs always come back, whatever this says.")
@@ -54,19 +58,20 @@ final class GeneralPane: SettingsPane {
         fallbackNote.textColor = .secondaryLabelColor
 
         let form = makeForm([
-            ("On launch:", reopen), ("", reopenNote),
+            ("On launch:", reopen), ("", reopenNote), ("", rememberFrame),
             ("New files:", defaultEncoding), ("", lineEnding),
             ("Fallback encoding:", fallbackEncoding), ("", fallbackNote),
         ])
-        form.row(at: 2).topPadding = 12
-        form.row(at: 4).topPadding = 12
-        view = makeRoot(height: 230, content: form, centered: true)
+        form.row(at: 3).topPadding = 12
+        form.row(at: 5).topPadding = 12
+        view = makeRoot(height: 255, content: form, centered: true)
         refresh()
     }
 
     override func refresh() {
         let s = store.settings
         reopen.state = s.reopenSessionOnLaunch ? .on : .off
+        rememberFrame.state = s.rememberWindowFrame ? .on : .off
         Self.select(s.defaultEncoding, in: defaultEncoding)
         Self.select(s.fallbackEncoding, in: fallbackEncoding)
         let ending = s.defaultLineEnding == .mixed ? LineEnding.lf : s.defaultLineEnding

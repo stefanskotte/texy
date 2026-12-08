@@ -52,6 +52,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let window = NSWindow(contentViewController: tabs)
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.toolbarStyle = .preference
         super.init(window: window)
         window.delegate = self

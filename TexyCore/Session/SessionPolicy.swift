@@ -193,8 +193,9 @@ public struct RestoreScope: Equatable, Sendable {
     public var message: String?
 
     /// With "reopen session" off, unsaved text is still never dropped: dirty file tabs and untitled
-    /// tabs with text (both restored from their buffers) come back; clean file tabs don't.
-    public static func decide(_ snapshot: SessionSnapshot, reopen: Bool) -> RestoreScope {
+    /// tabs with text (both restored from their buffers) come back; clean file tabs don't. The window
+    /// frame follows `rememberFrame` alone.
+    public static func decide(_ snapshot: SessionSnapshot, reopen: Bool, rememberFrame: Bool) -> RestoreScope {
         var seen: Set<UUID> = []
         var records = snapshot.tabs.filter { seen.insert($0.id).inserted }
         var message: String?
@@ -205,7 +206,7 @@ public struct RestoreScope: Equatable, Sendable {
             }
         }
         let active = snapshot.activeTabID.flatMap { id in records.contains { $0.id == id } ? id : nil }
-        return RestoreScope(records: records, activeID: active, restoresFrame: reopen, message: message)
+        return RestoreScope(records: records, activeID: active, restoresFrame: rememberFrame, message: message)
     }
 }
 

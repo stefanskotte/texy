@@ -13,6 +13,7 @@ final class GoToLinePanel: NSObject {
     private override init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 96), styleMask: [.titled],
                         backing: .buffered, defer: true)
+        panel.isRestorable = false
         super.init()
         let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
         let label = NSTextField(labelWithString: "Go to line (line or line:column):")

@@ -35,6 +35,7 @@ final class APIKeySheet: NSObject {
         self.store = store
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 214), styleMask: [.titled],
                         backing: .buffered, defer: true)
+        panel.isRestorable = false
         super.init()
         let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
         panel.contentView = content

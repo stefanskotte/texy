@@ -206,11 +206,23 @@ struct RestoreScopeTests {
     @Test func reopenOnRestoresEverythingOnce() {
         let a = record("/tmp/a.txt", dirty: false), b = record(nil, dirty: true)
         let snap = SessionSnapshot(tabs: [a, b, a], activeTabID: a.id, windowFrame: "{{0, 0}, {10, 10}}")
-        let scope = RestoreScope.decide(snap, reopen: true)
+        let scope = RestoreScope.decide(snap, reopen: true, rememberFrame: true)
         #expect(scope.records == [a, b])
         #expect(scope.activeID == a.id)
         #expect(scope.restoresFrame)
         #expect(scope.message == nil)
+    }
+
+    @Test func frameFollowsRememberSettingNotReopen() {
+        let tab = record("/tmp/a.txt", dirty: true)
+        let snap = SessionSnapshot(tabs: [tab], activeTabID: tab.id, windowFrame: "{{0, 0}, {10, 10}}")
+        for reopen in [true, false] {
+            for remember in [true, false] {
+                let scope = RestoreScope.decide(snap, reopen: reopen, rememberFrame: remember)
+                #expect(scope.restoresFrame == remember)
+                #expect(scope.records == [tab])   // unsaved text is restored either way
+            }
+        }
     }
 
     @Test func reopenOffSkipsOnlyCleanFileTabs() {
@@ -218,7 +230,7 @@ struct RestoreScopeTests {
         let untitled = record(nil, dirty: true), emptyUntitled = record(nil, dirty: false)
         let snap = SessionSnapshot(tabs: [clean, dirtyFile, untitled, emptyUntitled], activeTabID: clean.id,
                                    windowFrame: nil)
-        let scope = RestoreScope.decide(snap, reopen: false)
+        let scope = RestoreScope.decide(snap, reopen: false, rememberFrame: false)
         #expect(scope.records == [dirtyFile, untitled])
         #expect(scope.activeID == nil)   // the active tab wasn't restored
         #expect(!scope.restoresFrame)
@@ -228,7 +240,7 @@ struct RestoreScopeTests {
     @Test func reopenOffKeepsActiveIfRestoredAndCountsOne() {
         let dirty = record("/tmp/b.txt", dirty: true)
         let scope = RestoreScope.decide(SessionSnapshot(tabs: [dirty], activeTabID: dirty.id, windowFrame: nil),
-                                        reopen: false)
+                                        reopen: false, rememberFrame: true)
         #expect(scope.activeID == dirty.id)
         #expect(scope.message == "Restored 1 unsaved tab")
     }
@@ -236,7 +248,7 @@ struct RestoreScopeTests {
     @Test func reopenOffWithNothingUnsavedRestoresNothingQuietly() {
         let clean = record("/tmp/a.txt", dirty: false)
         let scope = RestoreScope.decide(SessionSnapshot(tabs: [clean], activeTabID: clean.id, windowFrame: nil),
-                                        reopen: false)
+                                        reopen: false, rememberFrame: true)
         #expect(scope.records.isEmpty)
         #expect(scope.message == nil)
     }

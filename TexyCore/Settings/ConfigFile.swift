@@ -63,10 +63,14 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
         }
     }
 
-    public func save(_ value: T) throws {
+    /// Writes `value` (atomically). `prepare` may rewrite the encoded bytes first (e.g. to keep keys
+    /// the type doesn't know). Returns the bytes written.
+    @discardableResult
+    public func save(_ value: T, prepare: ((Data) throws -> Data)? = nil) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(value)
+        var data = try encoder.encode(value)
+        if let prepare { data = try prepare(data) }
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
@@ -74,6 +78,14 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
             _current = value
             _lastError = nil
         }
+        return data
+    }
+
+    /// The file's stamp, if the file now holds exactly `written`; nil if something else wrote it
+    /// in between (then the next reload reads it instead of taking it for our own write).
+    public func stamp(ifHolding written: Data) -> FileStamp? {
+        guard let stamp = FileIO.stamp(of: url), (try? Data(contentsOf: url)) == written else { return nil }
+        return stamp
     }
 
     private func fail(_ error: ConfigError) -> Result<T, ConfigError> {

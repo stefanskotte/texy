@@ -12,7 +12,7 @@ public struct AgentSettings: Codable, Equatable, Sendable {
         self.systemPromptExtra = systemPromptExtra
     }
 
-    private enum CodingKeys: String, CodingKey { case model, maxTokens, systemPromptExtra }
+    fileprivate enum CodingKeys: String, CodingKey, CaseIterable { case model, maxTokens, systemPromptExtra }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -74,7 +74,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.agent = agent
     }
 
-    private enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case fontName, fontSize, tabSize, insertSpaces, wordWrap, showLineNumbers
         case reopenSessionOnLaunch, defaultEncoding, fallbackEncoding, defaultLineEnding
         case theme, agent
@@ -95,5 +95,25 @@ public struct Settings: Codable, Equatable, Sendable {
         defaultLineEnding = try c.decodeIfPresent(LineEnding.self, forKey: .defaultLineEnding) ?? d.defaultLineEnding
         theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? d.theme
         agent = try c.decodeIfPresent(AgentSettings.self, forKey: .agent) ?? d.agent
+    }
+}
+
+extension Settings {
+    /// `encoded` (this type's JSON) laid over the file's current JSON object, so keys Texy doesn't
+    /// know (a newer version's, or the user's own) survive a write. Known keys come from `encoded`
+    /// only: one it leaves out (e.g. `agent.maxTokens` = model maximum) is removed. `agent` is merged
+    /// the same way, one level down.
+    public static func merge(encoded: Data, into existing: Data?) throws -> Data {
+        guard var known = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return encoded }
+        var result = existing.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let oldAgent = result["agent"] as? [String: Any]
+        for key in CodingKeys.allCases { result[key.rawValue] = nil }
+        if var agent = oldAgent, let newAgent = known["agent"] as? [String: Any] {
+            for key in AgentSettings.CodingKeys.allCases { agent[key.rawValue] = nil }
+            agent.merge(newAgent) { _, new in new }
+            known["agent"] = agent
+        }
+        result.merge(known) { _, new in new }
+        return try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }
 }

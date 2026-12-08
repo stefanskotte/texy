@@ -61,8 +61,12 @@ public final class SettingsStore {
 
     /// Changes the saved settings and writes `settings.json`. Returns nil when written, else why it
     /// wasn't (the change is in effect for this session either way).
+    ///
+    /// The file is re-read first if it changed on disk and the watcher hasn't delivered yet, so an
+    /// external edit is merged, not overwritten (and a half-typed, broken file is left alone).
     @discardableResult
     public func update(_ change: (inout Settings) -> Void) -> String? {
+        reloadIfChanged()
         var next = savedSettings
         change(&next)
         guard next != savedSettings else { return nil }
@@ -104,8 +108,11 @@ public final class SettingsStore {
                 + ", so the change wasn’t saved. Fix the file to save changes."
         }
         do {
-            try file.save(value)
-            stamp = FileIO.stamp(of: url)
+            let url = self.url
+            let written = try file.save(value) { encoded in
+                try Settings.merge(encoded: encoded, into: try? Data(contentsOf: url))
+            }
+            stamp = file.stamp(ifHolding: written)
             return nil
         } catch {
             return "Couldn’t save settings.json: \(error.localizedDescription)"

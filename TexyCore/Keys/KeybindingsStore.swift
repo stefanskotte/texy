@@ -45,7 +45,18 @@ public final class KeybindingsStore {
         guard duplicates.isEmpty else {
             throw ShortcutEditError.duplicates(duplicates.keys.sorted { $0.description < $1.description })
         }
-        try write(Keymap.diff(catalog: catalog, desired: desired))
+        let entries = Keymap.diff(catalog: catalog, desired: desired)
+        guard Self.verify(entries, desired: desired, catalog: catalog) else { throw ShortcutEditError.roundTrip }
+        try write(entries)
+    }
+
+    /// True when `entries` load back as exactly `desired` (commands it leaves out at their
+    /// defaults) with no issues: the check every write passes.
+    public static func verify(_ entries: [KeyBindingEntry], desired: [CommandID: [KeyCombo]],
+                              catalog: [CommandSpec]) -> Bool {
+        let resolved = Keymap.resolve(catalog: catalog, user: entries)
+        guard resolved.issues.isEmpty else { return false }
+        return catalog.allSatisfy { resolved.shortcuts[$0.id] ?? [] == desired[$0.id] ?? $0.defaultKeys }
     }
 
     /// Every command back to its default keys: the file becomes `[]` (even if it had a syntax error).
@@ -54,9 +65,9 @@ public final class KeybindingsStore {
     }
 
     private func write(_ entries: [KeyBindingEntry]) throws {
-        try file.save(entries)
+        let written = try file.save(entries)
         loaded = true
-        stamp = FileIO.stamp(of: url)
+        stamp = file.stamp(ifHolding: written)
         keymap = Keymap.resolve(catalog: catalog, user: entries)
     }
 }

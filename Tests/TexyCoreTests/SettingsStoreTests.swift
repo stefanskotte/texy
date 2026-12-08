@@ -152,4 +152,50 @@ import Foundation
         store.update { seen = $0.fontSize; $0.wordWrap = true }
         #expect(seen == 13)
     }
+
+    // MARK: Writes keep what Texy doesn't know, and never clobber an unread edit
+
+    private func onDiskObject(_ store: SettingsStore) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
+    }
+
+    @Test func unknownKeysSurviveAnUpdate() throws {
+        let (store, _) = try makeStore(#"{"fontSize": 13, "futureKey": [1, 2], "agent": {"model": "claude-haiku-5-5", "futureAgent": true}}"#)
+        #expect(store.update { $0.wordWrap = true } == nil)
+        let object = try onDiskObject(store)
+        #expect(object["futureKey"] as? [Int] == [1, 2])
+        #expect((object["agent"] as? [String: Any])?["futureAgent"] as? Bool == true)
+        #expect(object["wordWrap"] as? Bool == true)
+        #expect(try onDisk(store).wordWrap)
+    }
+
+    /// A known key the new value leaves out (maxTokens nil = model maximum) is removed, not kept.
+    @Test func clearedKnownAgentKeyIsRemoved() throws {
+        let (store, _) = try makeStore(#"{"agent": {"maxTokens": 4000, "futureAgent": 1}}"#)
+        store.update { $0.agent.maxTokens = nil }
+        let agent = try onDiskObject(store)["agent"] as? [String: Any]
+        #expect(agent?["maxTokens"] == nil)
+        #expect(agent?["futureAgent"] as? Int == 1)
+    }
+
+    /// The watcher hasn't delivered yet (50 ms debounce): the UI change lands on top of the edit.
+    @Test func updateMergesWithAnUnreadExternalEdit() throws {
+        let (store, _) = try makeStore(#"{"fontSize": 13}"#)
+        try Data(#"{"fontSize": 13, "tabSize": 2, "custom": "x"}"#.utf8).write(to: store.url)
+        #expect(store.update { $0.wordWrap = true } == nil)
+        let s = try onDisk(store)
+        #expect(s.tabSize == 2)
+        #expect(s.wordWrap)
+        #expect(try onDiskObject(store)["custom"] as? String == "x")
+        #expect(store.settings.tabSize == 2)
+    }
+
+    /// A half-typed file that the watcher hasn't read yet is never overwritten.
+    @Test func updateNeverOverwritesAnUnreadBrokenFile() throws {
+        let (store, _) = try makeStore(#"{"fontSize": 13}"#)
+        try Data(#"{"fontSize": 1"#.utf8).write(to: store.url)
+        #expect(store.update { $0.wordWrap = true } != nil)
+        #expect(try String(contentsOf: store.url, encoding: .utf8) == #"{"fontSize": 1"#)
+        #expect(store.settings.wordWrap)
+    }
 }

@@ -23,6 +23,8 @@ public enum ShortcutEditError: Error, Equatable, LocalizedError {
     case duplicates([KeyCombo])
     /// keybindings.json has a syntax error; it is not overwritten.
     case fileHasErrors(ConfigError)
+    /// The file for this map wouldn't load back as the same map (a bug guard; nothing is written).
+    case roundTrip
 
     public var errorDescription: String? {
         switch self {
@@ -31,6 +33,8 @@ public enum ShortcutEditError: Error, Equatable, LocalizedError {
         case let .fileHasErrors(error):
             return "keybindings.json has an error" + (error.line.map { " on line \($0)" } ?? "")
                 + ". Fix it, or use Reset All."
+        case .roundTrip:
+            return "These shortcuts couldn’t be saved: keybindings.json wouldn’t load back the same. Nothing was changed."
         }
     }
 }
@@ -80,13 +84,14 @@ public enum ShortcutEdit {
         return owners.filter { $0.value.count > 1 }.mapValues { $0.sorted { $0.rawValue < $1.rawValue } }
     }
 
-    /// A shortcut must not steal typing: a character key needs ⌘ or ⌃ (⌥ and ⇧ alone type characters),
-    /// and navigation or editing keys need a modifier other than ⇧. Function keys are fine alone.
+    /// A shortcut must not steal typing: a character key or Space needs ⌘ or ⌃ (⌥ and ⇧ alone type
+    /// characters), and navigation or editing keys need a modifier other than ⇧. Function keys are fine alone.
     public static func isAcceptable(_ combo: KeyCombo) -> Bool {
         let key = combo.key
         if key.count > 1, key.hasPrefix("f"), Int(key.dropFirst()) != nil { return true }
         if combo.modifiers.contains(.cmd) || combo.modifiers.contains(.ctrl) { return true }
-        let isNamed = KeyCombo.namedKeys.contains(key) && key != "plus"
+        // ⌥Space types a non-breaking space; "plus" is a character.
+        let isNamed = KeyCombo.namedKeys.contains(key) && key != "plus" && key != "space"
         return isNamed && combo.modifiers.contains(.alt)
     }
 }

@@ -118,6 +118,9 @@ import Foundation
         #expect(!ShortcutEdit.isAcceptable(combo("alt+k")))   // types a character (˚)
         #expect(ShortcutEdit.isAcceptable(combo("f5")))
         #expect(ShortcutEdit.isAcceptable(combo("alt+up")))
+        #expect(!ShortcutEdit.isAcceptable(combo("alt+space")))        // types a non-breaking space
+        #expect(!ShortcutEdit.isAcceptable(combo("alt+shift+space")))
+        #expect(ShortcutEdit.isAcceptable(combo("ctrl+space")))
         #expect(!ShortcutEdit.isAcceptable(combo("up")))
         #expect(!ShortcutEdit.isAcceptable(combo("enter")))
         #expect(!ShortcutEdit.isAcceptable(combo("shift+tab")))
@@ -221,5 +224,42 @@ import Foundation
         #expect(s.lastError != nil)
         #expect(throws: ShortcutEditError.self) { try s.save(desired: s.keymap.shortcuts) }
         #expect(try String(contentsOf: s.url, encoding: .utf8) == #"[{"keys": "#)
+    }
+
+    /// From a non-default file: reassign, reset the displaced command (reassigning back), clear.
+    /// After every step the written file reloads to exactly the desired map, with no issues.
+    @Test func multiStepEditsRoundTripCleanly() throws {
+        let s = try store()
+        try Data(#"[{"keys":"cmd+shift+l","command":"line.duplicate"},{"keys":"cmd+t","command":null}]"#.utf8).write(to: s.url)
+        s.reloadIfChanged()
+        #expect(s.keymap.issues.isEmpty)
+
+        func step(_ id: CommandID, _ combos: [KeyCombo]) throws {
+            guard case let .applied(map) = ShortcutEdit.assign(combos, to: id, in: s.keymap.shortcuts, reassign: true) else {
+                Issue.record("expected applied"); return
+            }
+            try s.save(desired: map)
+            let fresh = KeybindingsStore(url: s.url, catalog: CommandCatalog.all)
+            fresh.reloadIfChanged()
+            #expect(fresh.keymap.shortcuts == map)
+            #expect(fresh.keymap.issues.isEmpty)
+        }
+        try step(.lineDuplicate, [combo("cmd+k")])                       // takes ⌘K from Ask Agent
+        let agentDefaults = CommandCatalog.all.first { $0.id == .agentOpen }!.defaultKeys
+        try step(.agentOpen, agentDefaults)                              // reset, taking ⌘K back
+        #expect(s.keymap.shortcuts[.lineDuplicate] == [])
+        try step(.fileNew, [])                                           // clear
+        try step(.lineDuplicate, [combo("cmd+t")])
+    }
+
+    /// The write check itself: entries that don't reload to the desired map are refused.
+    @Test func entriesThatDontRoundTripAreRefused() {
+        var desired = Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.defaultKeys) })
+        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        let good = Keymap.diff(catalog: CommandCatalog.all, desired: desired)
+        #expect(KeybindingsStore.verify(good, desired: desired, catalog: CommandCatalog.all))
+        #expect(!KeybindingsStore.verify([], desired: desired, catalog: CommandCatalog.all))
+        let withIssue = good + [KeyBindingEntry(keys: "cmd+shift+l", command: "nope")]
+        #expect(!KeybindingsStore.verify(withIssue, desired: desired, catalog: CommandCatalog.all))
     }
 }

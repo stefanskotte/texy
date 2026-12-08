@@ -241,3 +241,63 @@ struct SessionPruneAgeTests {
         #expect(abs(date.timeIntervalSinceNow) < 60)
     }
 }
+
+// Controller ruling: buffers a crash left out of the session are reopened, not pruned.
+struct SessionOrphanTests {
+    private let session = Date(timeIntervalSince1970: 1_000)
+
+    @Test func orphanIsUnlistedAndNewerThanTheLaunchSession() {
+        let listed = UUID(), old = UUID(), newer = UUID(), newest = UUID(), unknown = UUID()
+        let buffers: [(id: UUID, modified: Date?)] = [
+            (newest, Date(timeIntervalSince1970: 3_000)),
+            (listed, Date(timeIntervalSince1970: 5_000)),   // the session restores it
+            (old, Date(timeIntervalSince1970: 900)),        // a leftover: the prune's business
+            (unknown, nil),
+            (newer, Date(timeIntervalSince1970: 2_000)),
+        ]
+        let orphans = SessionPrune.orphans(buffers: buffers, listed: [listed], sessionModifiedAtLaunch: session)
+        #expect(orphans == [newer, newest])   // oldest first: the order they were written
+    }
+
+    @Test func noOrphansWithoutAnyBuffers() {
+        #expect(SessionPrune.orphans(buffers: [], listed: [], sessionModifiedAtLaunch: session).isEmpty)
+    }
+
+    @Test func recoveredRecordIsADirtyUntitledTabRestoredFromItsBuffer() {
+        let id = UUID()
+        let r = SessionPrune.recoveredRecord(id: id, name: "Recovered 2")
+        #expect(r.id == id)
+        #expect(r.filePath == nil)
+        #expect(r.untitledName == "Recovered 2")
+        #expect(r.isDirty)
+        #expect(RestorePlan.needsBuffer(r))
+        #expect(RestorePlan.decide(record: r, bufferAvailable: true, currentStamp: nil) == .buffer(banner: nil))
+    }
+
+    @Test func recoveredTabsAreNumbered() {
+        #expect(UntitledName.next(existing: [], base: "Recovered") == "Recovered")
+        #expect(UntitledName.next(existing: ["Recovered", "Untitled 2"], base: "Recovered") == "Recovered 2")
+        #expect(UntitledName.next(existing: ["Recovered"]) == "Untitled")
+    }
+
+    @Test func recoveredMessage() {
+        #expect(SessionMessages.recovered(0) == nil)
+        #expect(SessionMessages.recovered(1) == "Recovered 1 unsaved tab from an interrupted session")
+        #expect(SessionMessages.recovered(3) == "Recovered 3 unsaved tabs from an interrupted session")
+    }
+
+    @Test func storeListsBufferDates() throws {
+        let root = try TempDir.make()
+        let store = SessionStore(root: root)
+        #expect(store.bufferDates().isEmpty)
+        let id = UUID()
+        try store.writeBuffer(id: id, text: "x")
+        try Data("y".utf8).write(to: root.appending(path: "buffers/notes.txt"))   // not a buffer
+        let path = root.appending(path: "buffers/\(id.uuidString).txt").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000)], ofItemAtPath: path)
+        let dates = store.bufferDates()
+        #expect(dates.count == 1)
+        #expect(dates.first?.id == id)
+        #expect(dates.first?.modified == Date(timeIntervalSince1970: 2_000))
+    }
+}

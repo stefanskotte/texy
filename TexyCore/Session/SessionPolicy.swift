@@ -160,6 +160,27 @@ public enum SessionPrune {
         guard let bufferModified else { return false }
         return bufferModified <= sessionModifiedAtLaunch
     }
+
+    /// Buffers a crash left out of the session: written after the session loaded at launch and not
+    /// listed in it. They are reopened as "Recovered" tabs. Oldest first.
+    public static func orphans(buffers: [(id: UUID, modified: Date?)], listed: Set<UUID>,
+                               sessionModifiedAtLaunch: Date) -> [UUID] {
+        buffers.compactMap { buffer -> (UUID, Date)? in
+            guard !listed.contains(buffer.id), let modified = buffer.modified,
+                  modified > sessionModifiedAtLaunch else { return nil }
+            return (buffer.id, modified)
+        }
+        .sorted { $0.1 == $1.1 ? $0.0.uuidString < $1.0.uuidString : $0.1 < $1.1 }
+        .map(\.0)
+    }
+
+    /// The record an orphan buffer is restored with: a dirty untitled tab.
+    public static func recoveredRecord(id: UUID, name: String) -> TabRecord {
+        TabRecord(id: id, filePath: nil, untitledName: name, isDirty: true, encoding: "utf-8", hasBOM: false,
+                  lineEnding: .lf, selectionLocation: 0, selectionLength: 0, scrollY: 0, diskStamp: nil)
+    }
+
+    public static let recoveredName = "Recovered"
 }
 
 /// Which of the saved session's tabs are restored at launch.
@@ -250,6 +271,11 @@ public enum SessionMessages {
             return "The saved session (session.json) is damaged and couldn’t be moved aside, so your tabs weren’t restored. "
                 + "This message will appear at every launch until the file is removed or replaced. \(kept)"
         }
+    }
+
+    public static func recovered(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return "Recovered \(count) unsaved tab\(count == 1 ? "" : "s") from an interrupted session"
     }
 
     public static func backupFailed(title: String, error: Error) -> String {

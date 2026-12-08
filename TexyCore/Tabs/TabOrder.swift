@@ -57,7 +57,8 @@ public struct TabOrder<ID: Hashable> {
 public enum UntitledName {
     public static let base = "Untitled"
 
-    public static func next(existing: [String]) -> String {
+    /// `base`: another family of names, e.g. "Recovered" (session recovery).
+    public static func next(existing: [String], base: String = UntitledName.base) -> String {
         var used = Set<Int>()
         for name in existing {
             if name == base { used.insert(1) }

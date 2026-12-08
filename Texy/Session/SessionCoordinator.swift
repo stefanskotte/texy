@@ -130,6 +130,39 @@ final class SessionCoordinator {
         }
         if let active = wc.tabs.active { loadNow(active) }   // shown before the hooks existed
         runPass()
+        recoverOrphans()
+        scheduleSessionSave()
+    }
+
+    /// Buffers a crash left out of the session (`SessionPrune.orphans`) come back as dirty
+    /// "Recovered" tabs. Found on the restore queue, after the tabs ahead of them in the pass.
+    private func recoverOrphans() {
+        guard case let .loaded(snapshot) = load, let sessionDate = sessionDateAtLaunch else { return }
+        let listed = Set(snapshot.tabs.map(\.id))
+        let store = self.store
+        loadQueue.async {
+            let orphans = SessionPrune.orphans(buffers: store.bufferDates(), listed: listed,
+                                               sessionModifiedAtLaunch: sessionDate)
+            guard !orphans.isEmpty else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.addRecovered(orphans) }
+            }
+        }
+    }
+
+    private func addRecovered(_ ids: [UUID]) {
+        var names = wc.tabs.tabs.filter { $0.fileURL == nil }.map(\.untitledName)
+        var recovered: [Tab] = []
+        for id in ids where wc.tabs.tab(id: id) == nil {
+            let name = UntitledName.next(existing: names, base: SessionPrune.recoveredName)
+            names.append(name)
+            recovered.append(placeholder(for: SessionPrune.recoveredRecord(id: id, name: name)))
+        }
+        guard !recovered.isEmpty else { return }
+        wc.addTabs(recovered, activating: nil)
+        loadOrder += recovered.map(\.id)
+        if let message = SessionMessages.recovered(recovered.count) { restoreMessages.append(message) }
+        runPass()
         scheduleSessionSave()
     }
 

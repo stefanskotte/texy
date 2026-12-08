@@ -126,6 +126,16 @@ public final class SessionStore: BufferWriting, Sendable {
         }
     }
 
+    /// Every `<uuid>.txt` in `buffers/` with its modification date.
+    public func bufferDates() -> [(id: UUID, modified: Date?)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: buffersDir.path)) ?? []
+        return names.compactMap { name in
+            guard name.hasSuffix(".txt"), let id = UUID(uuidString: String(name.dropLast(4))) else { return nil }
+            let path = buffersDir.appending(path: name).path
+            return (id, (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)
+        }
+    }
+
     /// When `session.json` was last written, or nil if it doesn't exist.
     public func sessionModificationDate() -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: sessionURL.path))?[.modificationDate] as? Date

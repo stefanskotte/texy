@@ -107,9 +107,18 @@ extension Settings {
     /// know (a newer version's, or the user's own) survive a write. Known keys come from `encoded`
     /// only: one it leaves out (e.g. `agent.maxTokens` = model maximum) is removed. `agent` is merged
     /// the same way, one level down.
+    ///
+    /// Throws when `existing` holds bytes that aren't a JSON object: the user's file is never replaced
+    /// by Texy's keys alone. A missing or empty file has nothing to keep.
     public static func merge(encoded: Data, into existing: Data?) throws -> Data {
         guard var known = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return encoded }
-        var result = existing.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        var result: [String: Any] = [:]
+        if let existing, !existing.isEmpty {
+            guard let object = try JSONSerialization.jsonObject(with: existing) as? [String: Any] else {
+                throw ConfigError(message: "settings.json doesn’t hold a JSON object")
+            }
+            result = object
+        }
         let oldAgent = result["agent"] as? [String: Any]
         for key in CodingKeys.allCases { result[key.rawValue] = nil }
         if var agent = oldAgent, let newAgent = known["agent"] as? [String: Any] {

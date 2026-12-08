@@ -190,6 +190,25 @@ import Foundation
         #expect(s.reloadIfChanged() == false)
     }
 
+    /// A dotfiles-style keybindings.json that is a symlink: a save writes through to the target and
+    /// the link stays a link.
+    @Test func saveWritesThroughASymlink() throws {
+        let target = try TempDir.make().appending(path: "real-keybindings.json")
+        try Data("[]".utf8).write(to: target)
+        let link = try TempDir.make().appending(path: "keybindings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let s = KeybindingsStore(url: link, catalog: CommandCatalog.all)
+        s.reloadIfChanged()
+        var desired = s.keymap.shortcuts
+        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        try s.save(desired: desired)
+        let type = try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType
+        #expect(type == .typeSymbolicLink)
+        let written = try JSONDecoder().decode([KeyBindingEntry].self, from: Data(contentsOf: target))
+        #expect(written == [KeyBindingEntry(keys: "cmd+shift+l", command: "line.duplicate")])
+        #expect(s.reloadIfChanged() == false)
+    }
+
     @Test func saveRefusesAMapWithOneComboOnTwoCommands() throws {
         let s = try store()
         s.reloadIfChanged()

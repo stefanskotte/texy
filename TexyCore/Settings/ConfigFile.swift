@@ -82,16 +82,22 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
     }
 
     /// Writes `value` (atomically). `prepare` may rewrite the encoded bytes first (e.g. to keep keys
-    /// the type doesn't know). Returns the bytes written.
+    /// the type doesn't know). Returns the bytes written. A symlink is written through to its target
+    /// (the link stays a link), and the target's permissions are kept, as `FileIO.save` does.
     @discardableResult
     public func save(_ value: T, prepare: ((Data) throws -> Data)? = nil) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var data = try encoder.encode(value)
         if let prepare { data = try prepare(data) }
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let target = url.resolvingSymlinksInPath()
+        let permissions = (try? fm.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
+        try data.write(to: target, options: .atomic)
+        if let permissions {
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path)
+        }
         lock.withLock {
             _current = value
             _lastError = nil

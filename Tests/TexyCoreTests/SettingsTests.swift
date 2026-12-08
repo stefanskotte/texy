@@ -153,6 +153,31 @@ import Foundation
         #expect(other.reload() == .success(s))
     }
 
+    /// The target's permissions survive a save through a symlink.
+    @Test func saveThroughSymlinkKeepsTargetPermissions() throws {
+        let target = try TempDir.make().appending(path: "real.json")
+        try Data("{}".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        let link = try TempDir.make().appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let file = ConfigFile(url: link, defaults: Settings())
+        try file.save(Settings(wordWrap: true))
+        let fm = FileManager.default
+        #expect(try fm.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType == .typeSymbolicLink)
+        #expect((try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(try JSONDecoder().decode(Settings.self, from: Data(contentsOf: target)).wordWrap)
+    }
+
+    /// Existing bytes that aren't a JSON object are never replaced by `{}` plus Texy's keys.
+    @Test func mergeRefusesUnparsableExistingData() throws {
+        let encoded = try JSONEncoder().encode(Settings())
+        #expect(throws: (any Error).self) { try Settings.merge(encoded: encoded, into: Data(#"{"fontSize": 1"#.utf8)) }
+        #expect(throws: (any Error).self) { try Settings.merge(encoded: encoded, into: Data("[1, 2]".utf8)) }
+        // Missing or empty file: nothing to keep, so the write goes ahead.
+        #expect(throws: Never.self) { try Settings.merge(encoded: encoded, into: nil) }
+        #expect(throws: Never.self) { try Settings.merge(encoded: encoded, into: Data()) }
+    }
+
     @Test func agentDefaults() {
         let a = AgentSettings()
         #expect(a.model == "claude-haiku-5-5")

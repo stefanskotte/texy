@@ -208,8 +208,15 @@ final class KeyBindingsPane: SettingsPane, NSTableViewDataSource, NSTableViewDel
     // MARK: Editing
 
     /// Gives `id` exactly `combos`. A conflict asks first; nothing is written until it is settled.
+    /// An edit of keybindings.json that the watcher hasn't delivered yet is read first and nothing is
+    /// written: the new map would be built on the old file and overwrite the edit.
     private func edit(_ id: CommandID, combos: [KeyCombo], reassign: Bool = false) {
         hideConflict()
+        if store.reloadIfChanged() {
+            keymapDidChange()   // menus, then refresh() of this pane
+            showMessage("keybindings.json changed on disk and was reloaded. Record the shortcut again.")
+            return
+        }
         switch ShortcutEdit.assign(combos, to: id, in: store.keymap.shortcuts, reassign: reassign) {
         case let .conflict(conflicts):
             pending = (id, combos)

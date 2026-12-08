@@ -115,7 +115,9 @@ public final class SettingsStore {
         do {
             let url = self.url
             let written = try file.save(value) { encoded in
-                try Settings.merge(encoded: encoded, into: try? Data(contentsOf: url))
+                // Only a missing file counts as "nothing to keep"; any other read error refuses the write.
+                let existing = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+                return try Settings.merge(encoded: encoded, into: existing)
             }
             stamp = file.stamp(ifHolding: written)
             return nil

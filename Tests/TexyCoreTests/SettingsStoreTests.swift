@@ -211,4 +211,22 @@ import Foundation
         #expect(try String(contentsOf: store.url, encoding: .utf8) == #"{"fontSize": 1"#)
         #expect(store.settings.wordWrap)
     }
+
+    /// A dotfiles-style settings.json that is a symlink: an update writes through to the target and
+    /// the link stays a link.
+    @Test func updateWritesThroughASymlink() throws {
+        let support = try TempDir.make()
+        let target = try TempDir.make().appending(path: "real-settings.json")
+        try Data(#"{"fontSize": 13}"#.utf8).write(to: target)
+        let link = support.appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let store = SettingsStore(url: link)
+        #expect(store.update { $0.wordWrap = true } == nil)
+        let type = try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType
+        #expect(type == .typeSymbolicLink)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        let written = try JSONDecoder().decode(Settings.self, from: Data(contentsOf: target))
+        #expect(written.wordWrap)
+        #expect(store.reloadIfChanged() == false)
+    }
 }

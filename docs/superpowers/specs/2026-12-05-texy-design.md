@@ -155,7 +155,7 @@ A proper **Settings window** (Texy → Settings…, ⌘,) manages everything. Th
 
 Panes:
 
-- **General:** reopen session on launch (on by default), default encoding and line ending for new files, fallback encoding.
+- **General:** reopen session on launch (on by default; when off, clean file tabs are not reopened, but unsaved and untitled tabs are always restored, since unsaved text is never dropped silently), default encoding and line ending for new files, fallback encoding.
 - **Editor:** font and size (font panel), tab size, spaces vs tabs, word wrap, line numbers.
 - **Themes:** System / Light / Dark, plus a small set of built-in color themes (background, text, selection, caret, line-number colors) with a live preview. Themes are JSON files in `~/Library/Application Support/Texy/themes/` so users can add their own. Switching theme applies immediately to all tabs.
 - **Key Bindings:** a searchable table of every command (title, current shortcut, default). Click a row and press keys to record a new shortcut; conflicts are flagged and you can reassign or cancel. "Reset to default" per row and for all. Writes `keybindings.json` (only the differences from defaults).

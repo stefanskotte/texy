@@ -79,8 +79,14 @@ struct AgentRunTests {
         let p = FakeProvider([.delta("par"), .hangUntilCancelled])
         let r = run(p)
         r.start()
-        while case .idle = r.state { await Task.yield() }
-        while case .streaming(let s) = r.state, s.isEmpty { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while case .streaming(let s) = r.state, s.isEmpty {
+            if ContinuousClock.now > deadline {
+                Issue.record("timed out waiting for the first delta")
+                break
+            }
+            await Task.yield()
+        }
         r.cancel()
         #expect(r.state == .failed(.cancelled))
         await r.finished()

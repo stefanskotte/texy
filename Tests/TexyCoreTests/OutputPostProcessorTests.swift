@@ -15,9 +15,20 @@ struct OutputPostProcessorTests {
         #expect(OutputPostProcessor.clean(out, original: "```swift\nlet a=1\n```") == out)
     }
 
-    @Test func onlyOuterFenceStrippedOnce() {
+    @Test func nestedFenceLinesMeanNotASingleWrapper() {
         let out = "```md\n```js\nx\n```\n```"
-        #expect(OutputPostProcessor.clean(out, original: "z") == "```js\nx\n```")
+        #expect(OutputPostProcessor.clean(out, original: "z") == out)
+    }
+
+    @Test func multipleBlocksWithProseUnchanged() {
+        let out = "```a\nfoo\n```\n\nprose\n```b\nbar\n```"
+        #expect(OutputPostProcessor.clean(out, original: "z") == out)
+    }
+
+    @Test func originalWithLeadingWhitespaceBeforeFenceKeepsFence() {
+        let out = "```md\nhi\n```"
+        #expect(OutputPostProcessor.clean(out, original: "\n\n```md\nhello\n```") == out)
+        #expect(OutputPostProcessor.clean(out, original: "  \n ```md\nhello\n```") == out)
     }
 
     @Test func nonFenceTextUntouched() {

@@ -3,7 +3,7 @@ import Foundation
 public enum OutputPostProcessor {
     public static func clean(_ output: String, original: String) -> String {
         var result = output
-        if !original.hasPrefix("```"), let inner = unfenced(output) { result = inner }
+        if !original.drop(while: { $0.isWhitespace }).hasPrefix("```"), let inner = unfenced(output) { result = inner }
 
         let originalEndsNL = original.hasSuffix("\n")
         if originalEndsNL {
@@ -23,6 +23,9 @@ public enum OutputPostProcessor {
         guard first.hasPrefix("```"),
               first.dropFirst(3).allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" })
         else { return nil }
-        return lines[1..<(lines.count - 1)].joined(separator: "\n")
+        let inner = lines[1..<(lines.count - 1)]
+        // More than one fence pair (e.g. two blocks with prose between) is not a single wrapper.
+        if inner.contains(where: { $0.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("```") }) { return nil }
+        return inner.joined(separator: "\n")
     }
 }

@@ -9,10 +9,10 @@ public final class AgentHistory {
 
     public init(url: URL, limit: Int = 50) {
         self.url = url
-        self.limit = limit
+        self.limit = max(0, limit)
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            items = Array(decoded.prefix(limit))
+            items = Array(decoded.prefix(self.limit))
         } else {
             items = []
         }

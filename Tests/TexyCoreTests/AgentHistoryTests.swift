@@ -39,4 +39,13 @@ struct AgentHistoryTests {
         try JSONEncoder().encode(["a", "b", "c", "d"]).write(to: u)
         #expect(AgentHistory(url: u, limit: 2).items == ["a", "b"])
     }
+
+    @Test func negativeLimitDoesNotCrash() throws {
+        let u = try url()
+        try JSONEncoder().encode(["a", "b"]).write(to: u)
+        let h = AgentHistory(url: u, limit: -5)
+        #expect(h.items.isEmpty)
+        h.add("x")
+        #expect(h.items.isEmpty)
+    }
 }

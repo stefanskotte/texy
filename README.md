@@ -46,7 +46,7 @@ Measured on an M1 Pro MacBook Pro with a Release build. See [docs/perf.md](docs/
 
 Press ⌘K, type an instruction in plain language, such as "make this a CSV", "split these fields on `;`" or "remove the extra spaces", and press Return. Claude rewrites the selection, or the whole document if nothing is selected.
 
-![The agent bar with the instruction "make this a CSV" and five messy lines selected](docs/images/agent-bar.png)
+![Selecting five messy lines, asking the agent to "make this a CSV", the answer streaming into the preview and being applied, then one ⌘Z restoring the original](docs/images/agent.gif)
 
 - The output streams into a preview over the text. The document itself isn't touched until the answer is complete.
 - When it succeeds, the result is applied automatically as one undo step: one ⌘Z brings back the original exactly.

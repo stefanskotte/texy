@@ -1,0 +1,91 @@
+import Foundation
+
+/// Debounced, per-id buffer autosave. Snapshots are taken on the main actor; writes run on a
+/// private serial queue with at most one in flight per id.
+@MainActor
+public final class AutosaveScheduler {
+    private let delay: Duration
+    private let writer: any BufferWriting
+    private let onWriteResult: @MainActor (UUID, Result<Void, Error>) -> Void
+    private let queue = DispatchQueue(label: "texy.autosave.writer")
+
+    /// Latest snapshot closure for ids with changes not yet captured by a write.
+    private var pending: [UUID: @MainActor () -> String] = [:]
+    private var timers: [UUID: Task<Void, Never>] = [:]
+    /// In-flight write token per id. Tokens let late completions (after a flush) be ignored for state.
+    private var inFlight: [UUID: Int] = [:]
+    private var nextToken = 0
+
+    public init(
+        delay: Duration = .seconds(1),
+        writer: any BufferWriting,
+        onWriteResult: @escaping @MainActor (UUID, Result<Void, Error>) -> Void
+    ) {
+        self.delay = delay
+        self.writer = writer
+        self.onWriteResult = onWriteResult
+    }
+
+    public func bufferDidChange(id: UUID, snapshot: @escaping @MainActor () -> String) {
+        pending[id] = snapshot
+        // A write is in flight: the change is picked up (and rescheduled) when it completes.
+        if inFlight[id] != nil { return }
+        schedule(id)
+    }
+
+    public func cancel(id: UUID) {
+        timers.removeValue(forKey: id)?.cancel()
+        pending.removeValue(forKey: id)
+    }
+
+    private func schedule(_ id: UUID) {
+        timers[id]?.cancel()
+        timers[id] = Task { @MainActor [weak self, delay] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.fire(id)
+        }
+    }
+
+    private func fire(_ id: UUID) {
+        timers[id] = nil
+        guard inFlight[id] == nil, let snapshot = pending.removeValue(forKey: id) else { return }
+        let text = snapshot()
+        nextToken += 1
+        let token = nextToken
+        inFlight[id] = token
+        let writer = self.writer
+        queue.async { [weak self] in
+            let result = Result { try writer.writeBuffer(id: id, text: text) }
+            Task { @MainActor [weak self] in self?.writeFinished(id: id, token: token, result: result) }
+        }
+    }
+
+    private func writeFinished(id: UUID, token: Int, result: Result<Void, Error>) {
+        if inFlight[id] == token {
+            inFlight[id] = nil
+            if pending[id] != nil { schedule(id) }
+        }
+        onWriteResult(id, result)
+    }
+
+    /// Quit-time flush: waits for in-flight writes, then writes every pending id synchronously on the
+    /// calling thread (which must be the main thread). Never calls `sync` from the write queue.
+    public func flushAllSync() {
+        for t in timers.values { t.cancel() }
+        timers.removeAll()
+        // Drain the queue; we are on main, not on the queue, so this cannot self-deadlock.
+        queue.sync {}
+        // Completion callbacks for drained writes are queued on main behind us; their tokens
+        // no longer match, so they only report results.
+        inFlight.removeAll()
+        let work = pending
+        pending.removeAll()
+        for (id, snapshot) in work {
+            let text = snapshot()
+            let result = Result { try writer.writeBuffer(id: id, text: text) }
+            if case .failure = result { pending[id] = snapshot }
+            onWriteResult(id, result)
+        }
+    }
+}

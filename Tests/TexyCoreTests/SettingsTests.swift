@@ -168,6 +168,77 @@ import Foundation
         #expect(try JSONDecoder().decode(Settings.self, from: Data(contentsOf: target)).wordWrap)
     }
 
+    /// A symlink whose target is missing is refused: the link stays a link, and nothing is created.
+    @Test func saveThroughDanglingSymlinkIsRefused() throws {
+        let missing = try TempDir.make().appending(path: "gone.json")
+        let link = try TempDir.make().appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: missing)
+        let file = ConfigFile(url: link, defaults: Settings())
+        #expect(throws: ConfigError.danglingSymlink(link)) { try file.save(Settings(wordWrap: true)) }
+        let fm = FileManager.default
+        #expect(try fm.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType == .typeSymbolicLink)
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == missing.path)
+        #expect(!fm.fileExists(atPath: missing.path))
+        #expect(file.current == Settings())
+    }
+
+    /// A symlink loop is refused and both links stay.
+    @Test func saveThroughSymlinkLoopIsRefused() throws {
+        let dir = try TempDir.make()
+        let link = dir.appending(path: "settings.json")
+        let other = dir.appending(path: "other.json")
+        let fm = FileManager.default
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: other.path)
+        try fm.createSymbolicLink(atPath: other.path, withDestinationPath: link.path)
+        let file = ConfigFile(url: link, defaults: Settings())
+        #expect(throws: ConfigError.symlinkLoop(link)) { try file.save(Settings(wordWrap: true)) }
+        #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == other.path)
+        #expect(try fm.destinationOfSymbolicLink(atPath: other.path) == link.path)
+    }
+
+    /// A read-only file, or a symlink's read-only target, is never replaced (as `FileIO.save`).
+    @Test func saveToReadOnlyTargetIsRefused() throws {
+        let fm = FileManager.default
+        let plain = try TempDir.make().appending(path: "settings.json")
+        try Data("{}".utf8).write(to: plain)
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: plain.path)
+        #expect(throws: ConfigError.readOnly(plain)) { try ConfigFile(url: plain, defaults: Settings()).save(Settings()) }
+        #expect(try Data(contentsOf: plain) == Data("{}".utf8))
+        #expect((try fm.attributesOfItem(atPath: plain.path)[.posixPermissions] as? NSNumber)?.intValue == 0o444)
+
+        let target = try TempDir.make().appending(path: "real.json")
+        try Data("{}".utf8).write(to: target)
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: target.path)
+        let link = try TempDir.make().appending(path: "settings.json")
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(throws: ConfigError.readOnly(target)) { try ConfigFile(url: link, defaults: Settings()).save(Settings()) }
+        #expect(try Data(contentsOf: target) == Data("{}".utf8))
+        #expect(try fm.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType == .typeSymbolicLink)
+    }
+
+    /// A file created where nothing was before gets 0644 (set explicitly, not left to the umask).
+    @Test func newFileIsCreatedWith0644() throws {
+        let url = try TempDir.make().appending(path: "sub/settings.json")
+        try ConfigFile(url: url, defaults: Settings()).save(Settings(wordWrap: true))
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect(attributes[.type] as? FileAttributeType == .typeRegular)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o644)
+    }
+
+    /// The error's own message is what a user sees (not "TexyCore.ConfigError error 1").
+    @Test func configErrorDescribesItself() {
+        let url = URL(filePath: "/tmp/settings.json")
+        for error in [ConfigError(message: "Unexpected end of file"), ConfigError(message: "x", line: 3),
+                      ConfigError(message: "too big", isTooLarge: true), .danglingSymlink(url), .symlinkLoop(url),
+                      .readOnly(url), .readOnlyFolder(url)] {
+            #expect((error as Error).localizedDescription.hasPrefix(error.message))
+        }
+        #expect((ConfigError(message: "x", line: 3) as Error).localizedDescription == "x (line 3)")
+        #expect(ConfigError.danglingSymlink(url).message.contains("doesn’t exist"))
+        #expect(ConfigError.symlinkLoop(url).message.contains("loops"))
+        #expect(ConfigError.readOnly(url).message == "settings.json is read-only, so it wasn’t written.")
+    }
+
     /// Existing bytes that aren't a JSON object are never replaced by `{}` plus Texy's keys.
     @Test func mergeRefusesUnparsableExistingData() throws {
         let encoded = try JSONEncoder().encode(Settings())

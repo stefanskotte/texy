@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ConfigError: Error, Equatable {
+public struct ConfigError: LocalizedError, Equatable {
     public var message: String
     /// 1-based line of the syntax error, when known.
     public var line: Int?
@@ -11,6 +11,30 @@ public struct ConfigError: Error, Equatable {
         self.message = message
         self.line = line
         self.isTooLarge = isTooLarge
+    }
+
+    /// The message, with the line of a syntax error when known: what a user sees.
+    public var errorDescription: String? { line.map { "\(message) (line \($0))" } ?? message }
+
+    /// The config file is a symlink whose target doesn't exist: writing would replace the link.
+    static func danglingSymlink(_ url: URL) -> ConfigError {
+        ConfigError(message: "\(url.lastPathComponent) is a symbolic link to a file that doesn’t exist, "
+                    + "so it wasn’t written. Fix or remove the link.")
+    }
+
+    /// The config file is a symlink that leads back to itself.
+    static func symlinkLoop(_ url: URL) -> ConfigError {
+        ConfigError(message: "\(url.lastPathComponent) is a symbolic link that loops back on itself, "
+                    + "so it wasn’t written. Fix or remove the link.")
+    }
+
+    /// The file (or a symlink's target) can't be written: an atomic write would bypass that.
+    static func readOnly(_ target: URL) -> ConfigError {
+        ConfigError(message: "\(target.lastPathComponent) is read-only, so it wasn’t written.")
+    }
+
+    static func readOnlyFolder(_ target: URL) -> ConfigError {
+        ConfigError(message: "The folder containing \(target.lastPathComponent) is read-only, so it wasn’t written.")
     }
 }
 
@@ -83,26 +107,51 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
 
     /// Writes `value` (atomically). `prepare` may rewrite the encoded bytes first (e.g. to keep keys
     /// the type doesn't know). Returns the bytes written. A symlink is written through to its target
-    /// (the link stays a link), and the target's permissions are kept, as `FileIO.save` does.
+    /// (the link stays a link), and the target's permissions are kept, as `FileIO.save` does. A
+    /// symlink to a missing file, a symlink loop and a read-only file are refused (`ConfigError`):
+    /// an atomic write would replace the link or bypass the protection. A new file gets 0644.
     @discardableResult
     public func save(_ value: T, prepare: ((Data) throws -> Data)? = nil) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var data = try encoder.encode(value)
-        if let prepare { data = try prepare(data) }
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let target = url.resolvingSymlinksInPath()
-        let permissions = (try? fm.attributesOfItem(atPath: target.path))?[.posixPermissions] as? NSNumber
-        try data.write(to: target, options: .atomic)
+        let target = try writeTarget()
+        if let prepare { data = try prepare(data) }
+        // Only a real file's permissions are kept; a new file gets 0644 whatever the umask.
+        let permissions = target.exists
+            ? (try? fm.attributesOfItem(atPath: target.url.path))?[.posixPermissions] as? NSNumber
+            : NSNumber(value: 0o644)
+        try data.write(to: target.url, options: .atomic)
         if let permissions {
-            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.path)
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: target.url.path)
         }
         lock.withLock {
             _current = value
             _lastError = nil
         }
         return data
+    }
+
+    /// Where a save writes: the file, or the end of its symlink chain; whether that file exists.
+    /// `resolvingSymlinksInPath` stops at a link it can't follow (target missing, or a loop), so a
+    /// link left at the end means the write would replace it.
+    private func writeTarget() throws -> (url: URL, exists: Bool) {
+        let target = url.resolvingSymlinksInPath()
+        var info = stat()
+        guard lstat(target.path, &info) == 0 else { return (target, false) }   // nothing there: a new file
+        if info.st_mode & S_IFMT == S_IFLNK {
+            var followed = stat()
+            if stat(target.path, &followed) != 0, errno == ELOOP { throw ConfigError.symlinkLoop(url) }
+            throw ConfigError.danglingSymlink(url)
+        }
+        let fm = FileManager.default
+        guard fm.isWritableFile(atPath: target.path) else { throw ConfigError.readOnly(target) }
+        guard fm.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
+            throw ConfigError.readOnlyFolder(target)
+        }
+        return (target, true)
     }
 
     /// The file's stamp, if the file now holds exactly `written`; nil if something else wrote it

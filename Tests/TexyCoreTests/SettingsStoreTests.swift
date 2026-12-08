@@ -212,6 +212,20 @@ import Foundation
         #expect(store.settings.wordWrap)
     }
 
+    /// A refused write reaches the user with its reason, not a generic Foundation message.
+    @Test func refusedWriteNamesTheReason() throws {
+        let support = try TempDir.make()
+        let link = support.appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: support.appending(path: "gone.json"))
+        let store = SettingsStore(url: link)
+        let problem = try #require(store.update { $0.wordWrap = true })
+        #expect(problem.contains("settings.json is a symbolic link to a file that doesn’t exist"))
+        #expect(!problem.contains("ConfigError"))
+        #expect(!problem.contains("couldn’t be completed"))
+        #expect(try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType
+            == .typeSymbolicLink)
+    }
+
     /// A dotfiles-style settings.json that is a symlink: an update writes through to the target and
     /// the link stays a link.
     @Test func updateWritesThroughASymlink() throws {

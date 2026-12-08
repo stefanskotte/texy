@@ -75,6 +75,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             documentController?.open(urls: pendingOpenURLs)
             pendingOpenURLs = []
         }
+        // Sparkle: after the first frame and the session restore, and only after a further delay
+        // (spec 9). Check for Updates… before then starts it at once.
+        Updater.shared.startDeferred()
     }
 
     /// Finder (double-click, Open With), a drop on the Dock icon, and `open -a Texy file`.
@@ -159,7 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             themesDirectory: Self.themesDirectory,
             loadThemes: { [weak self] in self?.loadThemes(cached: false) ?? ThemeLibrary.builtIn },
             keymapDidChange: { [weak self] in self?.keymapDidChange() },
-            updater: nil))   // Task 16 binds Sparkle here
+            updater: Updater.shared,
+            updaterDidChange: Updater.didChangeNotification))
         settingsWindow = window
         window.show(pane)
     }
@@ -200,8 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return created
     }
 
-    /// Handlers for the implemented commands. Check for Updates (Task 16) has no handler yet, so its
-    /// item is disabled.
+    /// Handlers for the menu commands.
     private func installHandlers() {
         var h: [CommandID: () -> Void] = [:]
         var enabled: [CommandID: () -> Bool] = [:]
@@ -218,6 +221,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for id in [CommandID.appOpenSettingsFile, .appOpenKeybindingsFile] {
             enabled[id] = { [weak self] in self?.windowController?.window?.attachedSheet == nil }
         }
+
+        h[.appCheckForUpdates] = { Updater.shared.checkForUpdates() }
 
         h[.appAbout] = {
             NSApp.orderFrontStandardAboutPanel(options: [

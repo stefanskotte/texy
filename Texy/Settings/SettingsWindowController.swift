@@ -22,8 +22,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let loadThemes: () -> [Theme]
         /// The Keys pane wrote keybindings.json: apply the keymap to the menus.
         let keymapDidChange: () -> Void
-        /// Sparkle (Task 16); nil shows the Updates pane as a disabled placeholder.
+        /// Sparkle; nil shows the Updates pane as a disabled placeholder.
         let updater: Updating?
+        /// Posted when the updater's state changes (started, a check finished).
+        var updaterDidChange: Notification.Name? = nil
     }
 
     private let tabs = NSTabViewController()
@@ -36,7 +38,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             ThemesPane(store: d.settings, themesDirectory: d.themesDirectory, loadThemes: d.loadThemes),
             KeyBindingsPane(store: d.keybindings, keymapDidChange: d.keymapDidChange),
             AgentPane(store: d.settings, secrets: d.secrets),
-            UpdatesPane(updater: d.updater),
+            UpdatesPane(updater: d.updater, changeNotification: d.updaterDidChange),
         ]
         tabs.tabStyle = .toolbar
         tabs.transitionOptions = []   // switch at once; the window resizes to the pane

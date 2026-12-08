@@ -49,5 +49,11 @@
 	<string></string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/stefanskotte/texy/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>M+0bOvGUPBNZcgPAhKCfDDLmcDg9n/8k0HHpfBa2eHI=</string>
 </dict>
 </plist>

@@ -1,23 +1,50 @@
 #!/bin/bash
-# Usage: scripts/measure-startup.sh [runs=10]
-# Builds Release (ad-hoc signed) into build/measure and reports startup_ms per run + median.
-# The first run is discarded as cold.
+# Usage: scripts/measure-startup.sh [runs=10] [--launchservices]
+#
+# What is measured: startup_ms = time from the kernel's process start time (p_starttime, set at
+# fork) until the window's content view has drawn and Core Animation has committed that frame.
+# Default mode launches the binary by direct exec from this shell, so the figure includes the
+# shell's fork/exec overhead (small, but not zero). With --launchservices each run goes through
+# `open -W -n`, so LaunchServices' launch is included; the app appends startup_ms to the file
+# named by TEXY_STARTUP_LOG, which this script reads.
+# Builds Release (ad-hoc signed) into build/measure. The first run is discarded as cold.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-runs="${1:-10}"
+runs=10; ls_mode=0
+for a in "$@"; do
+  case "$a" in
+    --launchservices) ls_mode=1 ;;
+    *) runs="$a" ;;
+  esac
+done
 xcodegen generate --quiet
 xcodebuild build -project Texy.xcodeproj -scheme Texy -configuration Release \
   -destination 'platform=macOS' -derivedDataPath build/measure -quiet \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" OTHER_CODE_SIGN_FLAGS="" \
   CODE_SIGN_ENTITLEMENTS=Texy/Texy.entitlements
-bin="build/measure/Build/Products/Release/Texy.app/Contents/MacOS/Texy"
-"$bin" --measure-startup >/dev/null || true   # cold run, discarded
+app="build/measure/Build/Products/Release/Texy.app"
+bin="$app/Contents/MacOS/Texy"
+log=$(mktemp -t texy-startup)
+trap 'rm -f "$log"' EXIT
+
+run_once() {
+  if [ "$ls_mode" = 1 ]; then
+    : > "$log"
+    open -W -n --env TEXY_STARTUP_LOG="$log" "$app" --args --measure-startup
+    grep '^startup_ms=' "$log" | tail -1
+  else
+    "$bin" --measure-startup | grep '^startup_ms='
+  fi
+}
+
+run_once >/dev/null || true   # cold run, discarded
 results=()
 for i in $(seq 1 "$runs"); do
-  out=$("$bin" --measure-startup | grep '^startup_ms=')
+  out=$(run_once)
   ms=${out#startup_ms=}
   echo "run $i: ${ms} ms"
   results+=("$ms")
 done
 median=$(printf '%s\n' "${results[@]}" | sort -n | awk '{a[NR]=$1} END {print (NR%2)?a[(NR+1)/2]:int((a[NR/2]+a[NR/2+1])/2)}')
-echo "median startup_ms=$median"
+mode=direct-exec; [ "$ls_mode" = 1 ] && mode=launchservices
+echo "median startup_ms=$median ($mode)"

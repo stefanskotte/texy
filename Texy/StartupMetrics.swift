@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 
@@ -23,14 +24,43 @@ enum StartupMetrics {
         os_signpost(.begin, log: log, name: "launch", signpostID: launchID)
     }
 
-    /// Call once the first frame has been committed.
+    /// Waits until `view` has drawn and Core Animation has committed that frame, then calls
+    /// `firstFrameDrawn()`. A one-shot run-loop observer runs after CA's own commit observer
+    /// (order 2000000), then flushes explicitly to be sure the frame reached the render server.
+    @MainActor
+    static func stopAfterFirstFrame(of view: ContentView) {
+        var observer: CFRunLoopObserver?
+        observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
+                                                      true, 2_000_001) { obs, _ in
+            MainActor.assumeIsolated {
+                guard view.hasDrawn else { return }
+                CATransaction.flush()
+                CFRunLoopObserverInvalidate(obs)
+                firstFrameDrawn()
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    /// Emits the signposts and, with --measure-startup, reports startup_ms (stdout, and appended to
+    /// the file named by TEXY_STARTUP_LOG when set) and exits.
     static func firstFrameDrawn() {
         os_signpost(.event, log: log, name: "first-frame")
         os_signpost(.end, log: log, name: "launch", signpostID: launchID)
         if CommandLine.arguments.contains("--measure-startup") {
             let ms = Int(Date().timeIntervalSince(processStartTime()) * 1000)
-            print("startup_ms=\(ms)")
+            let line = "startup_ms=\(ms)\n"
+            print(line, terminator: "")
             fflush(stdout)
+            if let path = ProcessInfo.processInfo.environment["TEXY_STARTUP_LOG"],
+               let h = FileHandle(forWritingAtPath: path) ?? {
+                   FileManager.default.createFile(atPath: path, contents: nil)
+                   return FileHandle(forWritingAtPath: path)
+               }() {
+                h.seekToEndOfFile()
+                h.write(Data(line.utf8))
+                try? h.close()
+            }
             exit(0)
         }
     }

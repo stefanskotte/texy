@@ -28,8 +28,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Texy restores its own session; AppKit's window restoration stays out of it.
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
-    func application(_ app: NSApplication, shouldSaveApplicationState coder: NSCoder) -> Bool { false }
-    func application(_ app: NSApplication, shouldRestoreApplicationState coder: NSCoder) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         StartupMetrics.mark("didFinishLaunching")

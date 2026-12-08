@@ -4,6 +4,8 @@ import CoreGraphics
 public enum WindowFrameFit {
     /// `screens`: the screens' visible frames, main screen first. nil: the frame isn't usable (too small,
     /// or no screens), so the window keeps its default.
+    /// "Visible" is judged against the single screen the frame overlaps most, not the sum over screens:
+    /// a frame straddling two screens is snapped wholly onto the better one, never left spanning.
     /// A frame at least a third visible on some screen stays there, shrunk and shifted to lie inside it.
     /// Any other frame is centred on `screens[0]`, shrunk to fit.
     public static func fit(_ frame: CGRect, screens: [CGRect],

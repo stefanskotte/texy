@@ -45,4 +45,31 @@ struct WindowFrameFitTests {
         #expect(WindowFrameFit.fit(CGRect(x: 0, y: 0, width: 100, height: 100), screens: [screen]) == nil)
         #expect(WindowFrameFit.fit(CGRect(x: 0, y: 0, width: 800, height: 600), screens: []) == nil)
     }
+
+    @Test func negativeOriginSecondaryScreenKeepsFrame() {
+        let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let frame = CGRect(x: -1500, y: 100, width: 800, height: 600)
+        #expect(WindowFrameFit.fit(frame, screens: [screen, left]) == frame)
+    }
+
+    @Test func exactOneThirdVisibleIsKept() {
+        // 300 of 900 points wide visible (exactly 1/3), full height.
+        let frame = CGRect(x: 1140, y: 100, width: 900, height: 600)
+        #expect(WindowFrameFit.fit(frame, screens: [screen])?.origin.x == 540)
+    }
+
+    @Test func frameSpanningTwoScreensSnapsOntoTheBetterOne() throws {
+        let second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        // 300 points on the main screen, 500 on the second: the second wins.
+        let result = try #require(WindowFrameFit.fit(CGRect(x: 1140, y: 100, width: 800, height: 600),
+                                                     screens: [screen, second]))
+        #expect(second.contains(result))
+        #expect(result.size == CGSize(width: 800, height: 600))
+    }
+
+    @Test func oversizedFrameWithEnoughOverlapIsClampedAndShifted() throws {
+        let frame = CGRect(x: -500, y: -300, width: 3000, height: 2000)
+        let result = try #require(WindowFrameFit.fit(frame, screens: [screen]))
+        #expect(result == screen)
+    }
 }

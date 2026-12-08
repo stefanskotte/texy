@@ -24,7 +24,10 @@ public enum EncodingDetector {
     ///       where it is noise and the caller's `fallback` should decide),
     ///    c. the caller's `fallback`,
     ///    d. the remaining low-confidence ICU candidates,
-    ///    e. ISO-8859-1, reported as Windows-1252 when the file also decodes losslessly as that.
+    ///    e. ISO-8859-1.
+    ///
+    /// Finally, any `.isoLatin1` result (from any step) is reported as Windows-1252, with the same
+    /// method, when the whole file also decodes losslessly as Windows-1252.
     ///
     /// Every candidate, BOM results included, is only accepted if the whole file decodes with it
     /// **losslessly**, the standard `TextCodec.decode` enforces (whole code units, re-encoding
@@ -35,6 +38,18 @@ public enum EncodingDetector {
         _ data: Data,
         fallback: String.Encoding = .windowsCP1252,
         preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> DetectionResult {
+        let result = detectRaw(data, fallback: fallback, preferredLanguages: preferredLanguages)
+        // Whatever step produced it, ISO-8859-1 is reported as Windows-1252 when the whole file
+        // also decodes losslessly as that (a superset for printable text); the method is kept.
+        if case let .text(.isoLatin1, hasBOM, method) = result, decodes(data, as: .windowsCP1252) {
+            return .text(encoding: .windowsCP1252, hasBOM: hasBOM, method: method)
+        }
+        return result
+    }
+
+    private static func detectRaw(
+        _ data: Data, fallback: String.Encoding, preferredLanguages: [String]
     ) -> DetectionResult {
         let bytes = [UInt8](data.prefix(8192))
 
@@ -76,7 +91,6 @@ public enum EncodingDetector {
         for c in icu where c.confidence < 30 && decodes(data, as: c.encoding) {
             return .text(encoding: c.encoding, hasBOM: false, method: .statistical)
         }
-        if decodes(data, as: .windowsCP1252) { return .text(encoding: .windowsCP1252, hasBOM: false, method: .fallback) }
         return .text(encoding: .isoLatin1, hasBOM: false, method: .fallback)
     }
 

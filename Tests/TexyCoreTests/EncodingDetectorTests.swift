@@ -161,4 +161,21 @@ struct EncodingDetectorTests {
         #expect(e == .windowsCP1251)
         #expect(t < 1.0, "took \(t)s")
     }
+
+    @Test func danishSampleReportsWindows1252() throws {
+        let d = try #require(Samples.danish.data(using: .windowsCP1252))
+        guard case let .text(e, _, _) = EncodingDetector.detect(d, preferredLanguages: ["en"]) else {
+            Issue.record("not text"); return
+        }
+        #expect(e == .windowsCP1252)
+    }
+
+    @Test func shortDanishSentenceReportsWindows1252() throws {
+        let d = try #require("Smørrebrød og rødgrød med fløde, tak skal du have".data(using: .windowsCP1252))
+        #expect(d.count == 49)
+        guard case let .text(e, _, _) = EncodingDetector.detect(d, preferredLanguages: ["en"]) else {
+            Issue.record("not text"); return
+        }
+        #expect(e == .windowsCP1252)
+    }
 }

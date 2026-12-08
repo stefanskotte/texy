@@ -20,19 +20,40 @@ public enum CodecError: Error, Equatable {
 }
 
 public enum TextCodec {
+    /// Decodes `data`. The `hasBOM` argument is advisory only: the result's `hasBOM`
+    /// reflects whether the bytes actually start with the BOM for `encoding`.
+    /// Non-UTF-8 decodes are verified lossless (whole code units, and re-encoding
+    /// reproduces the body bytes), otherwise `.undecodable` is thrown.
     public static func decode(_ data: Data, encoding: String.Encoding, hasBOM: Bool) throws(CodecError) -> DecodedFile {
         var body = data
-        if hasBOM {
-            let bom = bomBytes(for: encoding)
-            if data.starts(with: bom) { body = data.dropFirst(bom.count) }
+        var foundBOM = false
+        let bom = bomBytes(for: encoding)
+        if !bom.isEmpty, data.starts(with: bom) {
+            body = data.dropFirst(bom.count)
+            foundBOM = true
         }
-        guard let raw = String(data: body, encoding: explicit(encoding)) else {
+        let target = explicit(encoding)
+        guard let raw = String(data: body, encoding: target) else {
             throw .undecodable(encoding)
+        }
+        if target != .utf8 {
+            if let unit = codeUnitSize(target), body.count % unit != 0 { throw .undecodable(encoding) }
+            guard let again = raw.data(using: target, allowLossyConversion: false), again == body else {
+                throw .undecodable(encoding)
+            }
         }
         let ending = LineEnding.detect(in: raw)
         return DecodedFile(
             text: LineEnding.normalizeToLF(raw, detected: ending),
-            encoding: encoding, hasBOM: hasBOM, lineEnding: ending)
+            encoding: encoding, hasBOM: foundBOM, lineEnding: ending)
+    }
+
+    private static func codeUnitSize(_ e: String.Encoding) -> Int? {
+        switch e {
+        case .utf16LittleEndian, .utf16BigEndian: return 2
+        case .utf32LittleEndian, .utf32BigEndian: return 4
+        default: return nil
+        }
     }
 
     public static func encode(_ text: String, encoding: String.Encoding, hasBOM: Bool, lineEnding: LineEnding) throws(CodecError) -> Data {

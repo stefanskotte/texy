@@ -51,4 +51,41 @@ struct TextCodecTests {
         #expect(try TextCodec.encode("a", encoding: .utf32BigEndian, hasBOM: true, lineEnding: .lf)
             == Data([0, 0, 0xFE, 0xFF, 0, 0, 0, 0x61]))
     }
+
+    @Test func oddLengthUTF16Throws() {
+        #expect(throws: CodecError.undecodable(.utf16LittleEndian)) {
+            try TextCodec.decode(Data([0x61, 0, 0x62]), encoding: .utf16LittleEndian, hasBOM: false)
+        }
+    }
+
+    @Test func utf32LERoundTrip() throws {
+        let bytes = "a€\n".data(using: .utf32LittleEndian)!
+        let d = try TextCodec.decode(bytes, encoding: .utf32LittleEndian, hasBOM: false)
+        #expect(d.text == "a€\n")
+        #expect(try TextCodec.encode(d.text, encoding: .utf32LittleEndian, hasBOM: false, lineEnding: .lf) == bytes)
+    }
+
+    @Test func truncatedUTF32Throws() {
+        #expect(throws: CodecError.undecodable(.utf32LittleEndian)) {
+            try TextCodec.decode(Data([0x61, 0, 0, 0, 0x62, 0]), encoding: .utf32LittleEndian, hasBOM: false)
+        }
+    }
+
+    @Test func bomDetectedFromBytesNotArgument() throws {
+        let bytes = Data([0xEF, 0xBB, 0xBF]) + Data("hi\n".utf8)
+        let d = try TextCodec.decode(bytes, encoding: .utf8, hasBOM: false)
+        #expect(d.hasBOM && d.text == "hi\n")
+        #expect(try TextCodec.encode(d.text, encoding: .utf8, hasBOM: d.hasBOM, lineEnding: d.lineEnding) == bytes)
+    }
+
+    @Test func claimedBOMAbsentIsFalse() throws {
+        let d = try TextCodec.decode(Data("hi".utf8), encoding: .utf8, hasBOM: true)
+        #expect(!d.hasBOM && d.text == "hi")
+    }
+
+    @Test func latin1RoundTripsLosslessly() throws {
+        let bytes = Data(0...255)
+        let d = try TextCodec.decode(bytes, encoding: .isoLatin1, hasBOM: false)
+        #expect(try TextCodec.encode(d.text, encoding: .isoLatin1, hasBOM: false, lineEnding: d.lineEnding) == bytes)
+    }
 }

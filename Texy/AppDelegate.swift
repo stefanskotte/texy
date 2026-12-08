@@ -5,7 +5,12 @@ import TexyCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
-    private var settings = Settings()
+    /// The one settings copy (read before the first frame: font, theme and "reopen" shape it).
+    private var settingsStore: SettingsStore?
+    /// Created on first ⌘, and kept (spec 7.5b: never in the launch path).
+    private var settingsWindow: SettingsWindowController?
+    /// Themes from `themes/`, read only when a non-built-in theme is asked for or the Themes pane opens.
+    private var userThemes: [Theme]?
     private var appearanceObservation: NSKeyValueObservation?
     private let router = CommandRouter()
     private var documentController: DocumentController?
@@ -15,22 +20,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Files to open that arrived before the first frame (Finder, Dock, `open -a Texy file`).
     private var pendingOpenURLs: [URL] = []
 
-    // Keybindings: loaded and watched after the first frame.
-    private var keybindingsFile: ConfigFile<[KeyBindingEntry]>?
-    private var keymap = Keymap.resolve(catalog: CommandCatalog.all, user: [])
-    private var keybindingsStamp: FileStamp?
-    private var keybindingsWatcher: FileWatcher?
-    private var supportWatcher: FileWatcher?
+    // Keybindings: loaded after the first frame. Both config files are watched from then on.
+    private var keybindings: KeybindingsStore?
+    private var configWatcher: ConfigWatcher?
     private var reportedKeymapProblem: String?
+    private var reportedSettingsProblem: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let theme = ThemeApplier.resolve(name: settings.theme)
-        let controller = MainWindowController(settings: settings, theme: theme)
+        // settings.json is small; reading it here (not after the frame) means the first frame already
+        // has the user's font and theme, and "reopen session" is honored.
+        let store = SettingsStore(url: Self.supportDirectory.appending(path: "settings.json"))
+        settingsStore = store
+        let controller = MainWindowController(settingsStore: store, theme: resolveTheme(store.settings.theme))
         windowController = controller
         // Reads session.json only: the restored tabs show their titles, and an empty page is in front.
         let session = SessionCoordinator(store: SessionStore(root: Self.supportDirectory), windowController: controller)
         self.session = session
-        session.restore(reopen: settings.reopenSessionOnLaunch)
+        session.restore(reopen: store.settings.reopenSessionOnLaunch)
         guard let text = controller.activeTextView, let window = controller.window else {
             preconditionFailure("the first tab must have an editor")   // never wait forever in --measure-startup
         }
@@ -46,14 +52,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let controller = windowController { documentController = DocumentController(windowController: controller) }
         if let documentController { session?.start(documents: documentController) }
         installHandlers()
-        loadKeybindings()
-        NSApp.mainMenu = MenuBuilder.build(catalog: CommandCatalog.all, keymap: keymap, target: router)
+        let keybindings = KeybindingsStore(url: Self.supportDirectory.appending(path: "keybindings.json"),
+                                           catalog: CommandCatalog.all)
+        self.keybindings = keybindings
+        keybindings.reloadIfChanged()
+        NSApp.mainMenu = MenuBuilder.build(catalog: CommandCatalog.all, keymap: keybindings.keymap, target: router)
         documentController?.attachMenus(in: NSApp.mainMenu)
         #if DEBUG
         NSApp.mainMenu?.addItem(makeDebugMenuItem())
         #endif
         reportKeymapProblems()
-        watchKeybindings()
+        settingsStore?.observe { [weak self] old, new in
+            MainActor.assumeIsolated { self?.settingsDidChange(from: old, to: new) }
+        }
+        reportSettingsProblems()
+        watchConfigFiles()
         appearanceObservation = ThemeApplier.observeSystemAppearance { [weak self] in
             self?.applyTheme()
         }
@@ -106,7 +119,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyTheme() {
-        windowController?.apply(theme: ThemeApplier.resolve(name: settings.theme))
+        guard let name = settingsStore?.settings.theme else { return }
+        windowController?.apply(theme: resolveTheme(name))
+    }
+
+    /// "system", a built-in theme, or one from `themes/` (that folder is read only for a name that
+    /// isn't built in, and then cached; the Themes pane refreshes the cache).
+    private func resolveTheme(_ name: String) -> Theme {
+        let builtIn = name == "system" || ThemeLibrary.builtIn.contains { $0.name == name }
+        let available = builtIn ? (userThemes ?? ThemeLibrary.builtIn) : loadThemes(cached: true)
+        return ThemeApplier.resolve(name: name, available: available)
+    }
+
+    private func loadThemes(cached: Bool) -> [Theme] {
+        if cached, let userThemes { return userThemes }
+        let themes = ThemeLibrary.load(from: Self.themesDirectory)
+        userThemes = themes
+        return themes
+    }
+
+    private static var themesDirectory: URL { supportDirectory.appending(path: "themes", directoryHint: .isDirectory) }
+
+    // MARK: Settings
+
+    /// Every settings change (Settings window, View menu, settings.json edited by hand) arrives here
+    /// once. The window controller applies the editor settings itself (it observes the same store).
+    private func settingsDidChange(from old: Settings, to new: Settings) {
+        if old.theme != new.theme { applyTheme() }
+        settingsWindow?.settingsDidChange()
+    }
+
+    /// Texy → Settings… (⌘,), and Settings → Agent from the agent bar.
+    private func showSettings(_ pane: SettingsWindowController.Pane? = nil) {
+        guard let store = settingsStore, let keybindings else { return }
+        let window = settingsWindow ?? SettingsWindowController(dependencies: .init(
+            settings: store,
+            keybindings: keybindings,
+            secrets: Self.secretStore,
+            themesDirectory: Self.themesDirectory,
+            loadThemes: { [weak self] in self?.loadThemes(cached: false) ?? ThemeLibrary.builtIn },
+            keymapDidChange: { [weak self] in self?.keymapDidChange() },
+            updater: nil))   // Task 16 binds Sparkle here
+        settingsWindow = window
+        window.show(pane)
+    }
+
+    /// Texy → Open settings.json / keybindings.json: the raw file in a tab (created when missing).
+    private func openConfigFile(_ url: URL, initial: String) {
+        guard let wc = windowController, wc.window?.attachedSheet == nil else { return }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(initial.utf8).write(to: url, options: .atomic)
+        }
+        wc.showWindow(nil)
+        documentController?.open(urls: [url])
+    }
+
+    /// The Keychain item of the API key. Debug builds can point it elsewhere with
+    /// `TEXY_KEYCHAIN_SERVICE`, so manual checks never touch the real key.
+    private static var secretStore: SecretStoring {
+        #if DEBUG
+        if let service = ProcessInfo.processInfo.environment["TEXY_KEYCHAIN_SERVICE"], !service.isEmpty {
+            return KeychainSecretStore(service: service)
+        }
+        #endif
+        return KeychainSecretStore()
     }
 
     // MARK: Commands
@@ -115,18 +192,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func agentController() -> AgentController? {
         if let agent { return agent }
         guard let wc = windowController else { return nil }
-        let created = AgentController(windowController: wc, store: KeychainSecretStore(),
+        let created = AgentController(windowController: wc, store: Self.secretStore,
                                       historyURL: Self.supportDirectory.appending(path: "agent-history.json"))
+        created.openAgentSettings = { [weak self] in self?.showSettings(.agent) }
         wc.agent = created
         agent = created
         return created
     }
 
-    /// Handlers for the implemented commands. Commands of later tasks (settings: Task 15, updates)
-    /// have no handler yet, so their items are disabled.
+    /// Handlers for the implemented commands. Check for Updates (Task 16) has no handler yet, so its
+    /// item is disabled.
     private func installHandlers() {
         var h: [CommandID: () -> Void] = [:]
         var enabled: [CommandID: () -> Bool] = [:]
+
+        h[.appSettings] = { [weak self] in self?.showSettings() }
+        h[.appOpenSettingsFile] = { [weak self] in
+            guard let url = self?.settingsStore?.url else { return }
+            self?.openConfigFile(url, initial: "{\n}\n")
+        }
+        h[.appOpenKeybindingsFile] = { [weak self] in
+            guard let url = self?.keybindings?.url else { return }
+            self?.openConfigFile(url, initial: "[\n]\n")
+        }
+        for id in [CommandID.appOpenSettingsFile, .appOpenKeybindingsFile] {
+            enabled[id] = { [weak self] in self?.windowController?.window?.attachedSheet == nil }
+        }
 
         h[.appAbout] = {
             NSApp.orderFrontStandardAboutPanel(options: [
@@ -265,61 +356,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return SessionStore.defaultRoot
     }
 
-    /// Reads keybindings.json (if it changed) and re-resolves the keymap. A bad file keeps the last
-    /// good keymap; its error is shown in the status bar.
-    @discardableResult
-    private func loadKeybindings() -> Bool {
-        let file = keybindingsFile ?? ConfigFile(url: Self.supportDirectory.appending(path: "keybindings.json"),
-                                                 defaults: [])
-        keybindingsFile = file
-        let stamp = FileIO.stamp(of: file.url)
-        guard stamp != keybindingsStamp || keybindingsStamp == nil else { return false }
-        keybindingsStamp = stamp
-        file.reload()
-        let resolved = Keymap.resolve(catalog: CommandCatalog.all, user: file.current)
-        let changed = resolved.shortcuts != keymap.shortcuts
-        keymap = resolved
-        return changed
-    }
-
-    /// Live reload: the file itself, and the support folder (so a file created or replaced after
-    /// launch is picked up). Changes are debounced by `FileWatcher` and handled on the main actor.
-    private func watchKeybindings() {
-        guard let url = keybindingsFile?.url else { return }
+    /// Live reload of settings.json and keybindings.json (spec 7.5): the files and the support folder
+    /// (so a file created or replaced after launch is picked up). Each store re-reads only when its
+    /// file's stamp changed, so Texy's own writes (session.json every second while typing, the
+    /// Settings window's saves) cost one `stat` and apply nothing twice.
+    private func watchConfigFiles() {
+        guard let settingsURL = settingsStore?.url, let keysURL = keybindings?.url else { return }
         try? FileManager.default.createDirectory(at: Self.supportDirectory, withIntermediateDirectories: true)
-        keybindingsWatcher = FileWatcher(url: url) { [weak self] in
-            MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: false) }
+        configWatcher = ConfigWatcher(directory: Self.supportDirectory, files: [settingsURL, keysURL]) { [weak self] in
+            self?.configFilesDidChange()
         }
-        supportWatcher = FileWatcher(url: Self.supportDirectory) { [weak self] in
-            MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: true) }
-        }
+        configFilesDidChange()   // an edit made between the launch read and now
     }
 
-    private func keybindingsDidChange(restartWatcher: Bool) {
-        let before = keybindingsStamp
-        let changed = loadKeybindings()
-        if restartWatcher, keybindingsStamp != before, let url = keybindingsFile?.url {
-            // The file was created or replaced: watch the new one.
-            keybindingsWatcher?.stop()
-            keybindingsWatcher = FileWatcher(url: url) { [weak self] in
-                MainActor.assumeIsolated { self?.keybindingsDidChange(restartWatcher: false) }
-            }
+    private func configFilesDidChange() {
+        if let store = settingsStore {
+            let errorBefore = store.lastError
+            store.reloadIfChanged()   // observers hear about a change
+            if store.lastError != errorBefore { reportSettingsProblems(force: true) }
         }
-        if changed, let menu = NSApp.mainMenu { MenuBuilder.applyShortcuts(keymap, to: menu) }
-        if keybindingsStamp != before { reportKeymapProblems(force: true) }
+        if let keybindings, keybindings.reloadIfChanged() { keymapDidChange(fromFile: true) }
     }
 
-    /// Parse error or resolve issues, in the status bar.
+    /// After keybindings.json was read or the Settings window wrote it: menus, status bar, Keys pane.
+    private func keymapDidChange(fromFile: Bool = false) {
+        guard let keybindings else { return }
+        if let menu = NSApp.mainMenu { MenuBuilder.applyShortcuts(keybindings.keymap, to: menu) }
+        if fromFile { reportKeymapProblems(force: true) } else { reportedKeymapProblem = nil }
+        settingsWindow?.keymapDidChange()
+    }
+
+    /// Parse error or resolve issues, in the status bar (the Keys pane lists them all).
     private func reportKeymapProblems(force: Bool = false) {
         var problem: String?
-        if let error = keybindingsFile?.lastError {
+        if let error = keybindings?.lastError {
             problem = "keybindings.json" + (error.line.map { " line \($0)" } ?? "") + ": \(error.message)"
-        } else if let first = keymap.issues.first {
-            let more = keymap.issues.count > 1 ? " (+\(keymap.issues.count - 1) more)" : ""
+        } else if let issues = keybindings?.keymap.issues, let first = issues.first {
+            let more = issues.count > 1 ? " (+\(issues.count - 1) more)" : ""
             problem = "keybindings.json: \(first.message)\(more)"
         }
         defer { reportedKeymapProblem = problem }
         guard let problem, force || problem != reportedKeymapProblem else { return }
+        windowController?.statusBar.showMessage(problem)
+    }
+
+    /// A settings.json syntax error, in the status bar; the last good settings stay in effect.
+    private func reportSettingsProblems(force: Bool = false) {
+        let problem = settingsStore?.lastError.map {
+            "settings.json" + ($0.line.map { " line \($0)" } ?? "") + ": \($0.message)"
+        }
+        defer { reportedSettingsProblem = problem }
+        settingsWindow?.settingsDidChange()
+        guard let problem, force || problem != reportedSettingsProblem else { return }
         windowController?.statusBar.showMessage(problem)
     }
 

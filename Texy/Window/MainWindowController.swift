@@ -70,9 +70,9 @@ private final class MainContentView: NSView {
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     let tabs = TabManager()
     private let content: MainContentView
-    private(set) var settings: Settings
-    /// Font size from settings; View → Actual Size returns to it.
-    private let baseFontSize: Double
+    /// The app's one settings copy (`SettingsStore`); every read goes through `settings`.
+    let settingsStore: SettingsStore
+    var settings: Settings { settingsStore.settings }
     private var theme: Theme
     private var shownTab: Tab?
     private var statusUpdatePending = false
@@ -103,10 +103,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     weak var agent: AgentController?
     var activeTextView: EditorTextView? { tabs.active?.view?.text }
 
-    init(settings: Settings, theme: Theme) {
-        self.settings = settings
+    init(settingsStore: SettingsStore, theme: Theme) {
+        self.settingsStore = settingsStore
         self.theme = theme
-        baseFontSize = settings.fontSize
         let frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -132,6 +131,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         tabs.onChange = { [weak self] in self?.tabsDidChange() }
 
         applyChromeColors()
+        settingsStore.observe { [weak self] old, new in
+            MainActor.assumeIsolated { self?.settingsDidChange(from: old, to: new) }
+        }
     }
 
     @available(*, unavailable)
@@ -504,30 +506,43 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var wordWrap: Bool { settings.wordWrap }
     var showsLineNumbers: Bool { settings.showLineNumbers }
 
+    /// View → Word Wrap and Line Numbers change the saved settings (the Settings window shows the
+    /// same switches); the change arrives back through `settingsDidChange`.
     func toggleWordWrap() {
-        settings.wordWrap.toggle()
-        for (tab, view) in loadedEditors { EditorFactory.applyWrap(settings.wordWrap && !tab.forceNoWrap, to: view) }
+        report(settingsStore.update { $0.wordWrap.toggle() })
     }
 
     func toggleLineNumbers() {
-        settings.showLineNumbers.toggle()
-        for (_, view) in loadedEditors { view.scroll.rulersVisible = settings.showLineNumbers }
+        report(settingsStore.update { $0.showLineNumbers.toggle() })
     }
 
-    /// For this session only (not written to settings.json), across all tabs.
-    func setFontSize(_ size: Double) {
-        guard size != settings.fontSize else { return }
-        settings.fontSize = size
+    private func report(_ problem: String?) {
+        if let problem { statusBar.showMessage(problem) }
+    }
+
+    /// View → Bigger / Smaller: for this session only (not written to settings.json), across all tabs.
+    func fontBigger() { settingsStore.setSessionFontSize(FontSizeStep.bigger(settings.fontSize)) }
+    func fontSmaller() { settingsStore.setSessionFontSize(FontSizeStep.smaller(settings.fontSize)) }
+    /// View → Actual Size: back to the saved size.
+    func fontReset() { settingsStore.setSessionFontSize(nil) }
+
+    /// Applies a settings change (Settings window, View menu, settings.json edited by hand) to every
+    /// loaded editor. Tabs not loaded yet pick the settings up when their editor is created. The
+    /// theme is the app delegate's (it also follows the system appearance).
+    private func settingsDidChange(from old: Settings, to new: Settings) {
+        let typography = old.fontName != new.fontName || old.fontSize != new.fontSize || old.tabSize != new.tabSize
+        let wrap = typography || old.wordWrap != new.wordWrap   // a new font re-measures the no-wrap width
+        let lineCommands = old.tabSize != new.tabSize || old.insertSpaces != new.insertSpaces
         for (tab, view) in loadedEditors {
-            EditorFactory.applyTypography(settings: settings, to: view.text)
-            EditorFactory.applyWrap(settings.wordWrap && !tab.forceNoWrap, to: view)   // re-measures the no-wrap width
-            tab.ruler?.updateFont()
+            if typography {
+                EditorFactory.applyTypography(settings: new, to: view.text)
+                tab.ruler?.updateFont()
+            }
+            if wrap { EditorFactory.applyWrap(new.wordWrap && !tab.forceNoWrap, to: view) }
+            if old.showLineNumbers != new.showLineNumbers { view.scroll.rulersVisible = new.showLineNumbers }
+            if lineCommands { configureLineCommands(view.text, for: tab) }
         }
     }
-
-    func fontBigger() { setFontSize(FontSizeStep.bigger(settings.fontSize)) }
-    func fontSmaller() { setFontSize(FontSizeStep.smaller(settings.fontSize)) }
-    func fontReset() { setFontSize(baseFontSize) }
 
     // MARK: File drops
 

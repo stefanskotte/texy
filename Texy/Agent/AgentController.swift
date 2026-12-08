@@ -33,6 +33,8 @@ final class AgentController {
     private var streamUpdatePending = false
     /// Action of the bar's button for the current message.
     private var barAction: (() -> Void)?
+    /// Opens Settings → Agent (set by the app delegate).
+    var openAgentSettings: (() -> Void)?
 
     init(windowController: MainWindowController, store: SecretStoring, historyURL: URL) {
         wc = windowController
@@ -149,7 +151,7 @@ final class AgentController {
                         action: setKeyAction)
         }
         guard let key, !key.isEmpty else {
-            // Settings → Agent arrives with Task 15; until then the key sheet is the way in.
+            // The sheet asks for the key right here; Settings → Agent manages it later.
             show("No API key.", action: setKeyAction)
             guard let window = wc.window else { return }
             APIKeySheet.present(on: window, store: store, reason: "Texy needs an Anthropic API key to use the agent.") {
@@ -209,7 +211,8 @@ final class AgentController {
         case let .failed(error):
             removePreview()
             if bar?.isHiddenOrHasHiddenAncestor == false {
-                show(error.userMessage, action: AgentHistoryPolicy.offersSetAPIKey(error) ? setKeyAction : nil)
+                show(error.userMessage, action: AgentHistoryPolicy.offersSetAPIKey(error) ? setKeyAction
+                        : Self.pointsToSettings(error) ? settingsAction : nil)
             }
             if error != .cancelled || current.tab === wc.tabs.active { wc.statusBar.showMessage(error.userMessage) }
         case .idle, .streaming:
@@ -360,6 +363,16 @@ final class AgentController {
     private struct BarAction {
         let title: String
         let perform: () -> Void
+    }
+
+    /// "Model not found. Pick another model in Settings > Agent." gets a button that goes there.
+    private static func pointsToSettings(_ error: AgentError) -> Bool {
+        if case .http(status: 404, _, _) = error { return true }
+        return false
+    }
+
+    private var settingsAction: BarAction {
+        BarAction(title: "Agent Settings…") { [weak self] in self?.openAgentSettings?() }
     }
 
     private var setKeyAction: BarAction {

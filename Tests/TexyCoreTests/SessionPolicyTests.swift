@@ -290,7 +290,7 @@ struct SessionStoreSetAsideTests {
         #expect(aside.lastPathComponent.hasPrefix("buffers.recovered-"))
         #expect(try String(contentsOf: aside.appending(path: "\(id.uuidString).txt"), encoding: .utf8) == "keep me")
         #expect(!store.hasBufferFiles())
-        store.pruneBuffers(keeping: [])   // never reaches the set-aside folder
+        store.pruneBuffers(keeping: [], sessionModifiedAtLaunch: .distantFuture)   // never reaches the set-aside folder
         #expect(FileManager.default.fileExists(atPath: aside.appending(path: "\(id.uuidString).txt").path))
     }
 }

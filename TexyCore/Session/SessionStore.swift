@@ -112,12 +112,22 @@ public final class SessionStore: BufferWriting, Sendable {
         return moveAside(buffersDir, name: "buffers.recovered", suffix: "")
     }
 
-    /// Removes only `<uuid>.txt` files not in `keeping`; other files are never touched.
-    public func pruneBuffers(keeping: Set<UUID>) {
+    /// Removes only `<uuid>.txt` files not in `keeping` and not newer than the session loaded at
+    /// launch (`SessionPrune.mayPrune`); other files are never touched.
+    public func pruneBuffers(keeping: Set<UUID>, sessionModifiedAtLaunch: Date) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: buffersDir.path) else { return }
         for name in names where name.hasSuffix(".txt") {
             guard let id = UUID(uuidString: String(name.dropLast(4))), !keeping.contains(id) else { continue }
-            try? FileManager.default.removeItem(at: buffersDir.appending(path: name))
+            let url = buffersDir.appending(path: name)
+            let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            guard SessionPrune.mayPrune(bufferModified: modified, sessionModifiedAtLaunch: sessionModifiedAtLaunch)
+            else { continue }
+            try? FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// When `session.json` was last written, or nil if it doesn't exist.
+    public func sessionModificationDate() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: sessionURL.path))?[.modificationDate] as? Date
     }
 }

@@ -153,6 +153,50 @@ public enum SessionPrune {
     public static func setAsideBuffers(after load: SessionLoadResult, bufferFilesExist: Bool) -> Bool {
         bufferFilesExist && !allowed(after: load)
     }
+
+    /// A buffer written after the session loaded at launch may belong to a tab a later session
+    /// write never listed (Texy crashed first): it is never pruned. Unknown dates are never pruned.
+    public static func mayPrune(bufferModified: Date?, sessionModifiedAtLaunch: Date) -> Bool {
+        guard let bufferModified else { return false }
+        return bufferModified <= sessionModifiedAtLaunch
+    }
+}
+
+/// Which of the saved session's tabs are restored at launch.
+public struct RestoreScope: Equatable, Sendable {
+    public var records: [TabRecord]
+    public var activeID: UUID?
+    public var restoresFrame: Bool
+    /// For the status bar.
+    public var message: String?
+
+    /// With "reopen session" off, unsaved text is still never dropped: dirty file tabs and untitled
+    /// tabs with text (both restored from their buffers) come back; clean file tabs don't.
+    public static func decide(_ snapshot: SessionSnapshot, reopen: Bool) -> RestoreScope {
+        var seen: Set<UUID> = []
+        var records = snapshot.tabs.filter { seen.insert($0.id).inserted }
+        var message: String?
+        if !reopen {
+            records = records.filter(\.isDirty)
+            if !records.isEmpty {
+                message = "Restored \(records.count) unsaved tab\(records.count == 1 ? "" : "s")"
+            }
+        }
+        let active = snapshot.activeTabID.flatMap { id in records.contains { $0.id == id } ? id : nil }
+        return RestoreScope(records: records, activeID: active, restoresFrame: reopen, message: message)
+    }
+}
+
+/// `session.json` is rewritten `debounce` seconds after the last change, but never later than
+/// `maxWait` after the first unsaved one (a restore pass keeps re-arming it).
+public enum SessionSaveTiming {
+    public static let debounce: TimeInterval = 1
+    public static let maxWait: TimeInterval = 3
+
+    /// Seconds from `now` until the write. `firstRequest`: when the oldest unsaved change came.
+    public static func delay(now: TimeInterval, firstRequest: TimeInterval) -> TimeInterval {
+        max(0, min(debounce, firstRequest + maxWait - now))
+    }
 }
 
 public enum LaunchPageAction: Equatable, Sendable {

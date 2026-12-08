@@ -213,17 +213,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         dontSave.keyEquivalent = "d"
         dontSave.keyEquivalentModifierMask = [.command]
         alert.beginSheetModal(for: window) { [weak self] response in
-            switch response {
-            case .alertFirstButtonReturn:
-                // After the sheet is gone: saving may show a save panel or an error sheet.
-                DispatchQueue.main.async { [weak self] in
+            // After the sheet is gone: saving may show a save panel or an error sheet, and the
+            // caller may prompt for the next tab (with this sheet still attached, that prompt
+            // would be refused as `.cancelled`).
+            DispatchQueue.main.async { [weak self] in
+                switch response {
+                case .alertFirstButtonReturn:
                     guard let self, let save = self.saveHandler else { return completion(.cancelled) }
                     save(tab) { saved in completion(saved ? .saved : .cancelled) }
+                case .alertThirdButtonReturn:
+                    completion(.discarded)
+                default:
+                    completion(.cancelled)
                 }
-            case .alertThirdButtonReturn:
-                completion(.discarded)
-            default:
-                completion(.cancelled)
             }
         }
     }

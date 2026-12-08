@@ -89,7 +89,7 @@ struct SessionStoreTests {
         // A uuid-named .txt outside buffers/ must be left alone.
         let outside = root.appending(path: "\(UUID().uuidString).txt")
         try Data("z".utf8).write(to: outside)
-        store.pruneBuffers(keeping: [keep])
+        store.pruneBuffers(keeping: [keep], sessionModifiedAtLaunch: .distantFuture)
         #expect(store.readBuffer(id: keep) == "k")
         #expect(store.readBuffer(id: drop) == nil)
         let names = try FileManager.default.contentsOfDirectory(atPath: root.path)

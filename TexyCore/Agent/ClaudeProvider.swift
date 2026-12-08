@@ -1,5 +1,10 @@
 import Foundation
 
+/// Streams a transformation from the Anthropic Messages API.
+///
+/// Cancelling the consuming Task cancels the underlying URLSession task. The returned stream
+/// may then end without throwing (an `AsyncThrowingStream` behavior), so consumers must check
+/// `Task.isCancelled` / `try Task.checkCancellation()` after the loop before using the text.
 public struct ClaudeProvider: AgentProvider {
     public let id = "claude"
 

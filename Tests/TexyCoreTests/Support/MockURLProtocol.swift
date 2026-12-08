@@ -80,7 +80,9 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         let key = request.value(forHTTPHeaderField: "x-api-key")
         let found = key.flatMap { k in Self.lock.withLock { Self.stubs[k] } }
         guard let stub = found else {
-            Self.lock.withLock { Self.unkeyed.append(request) }
+            // Only requests with no key at all count as "unkeyed"; a key without a stub is a
+            // different test's business and must not disturb missing-key assertions.
+            if key == nil || key == "" { Self.lock.withLock { Self.unkeyed.append(request) } }
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }

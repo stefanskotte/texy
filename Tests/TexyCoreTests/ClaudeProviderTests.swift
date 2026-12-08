@@ -375,6 +375,38 @@ import Foundation
         #expect(got.withLock { $0 } == ["Hi"])
     }
 
+    /// Pins the documented contract: when the consumer's Task is cancelled, the stream may end
+    /// without throwing, so consumers must check cancellation after the loop.
+    @Test func cancelledConsumerMustCheckCancellationAfterLoop() async throws {
+        enum Outcome: Equatable { case completed(String), cancelled }
+        let padding = String(repeating: ": padding padding padding padding padding padding\n", count: 400)
+        let first = Data((SSEFixtures.messageStart + SSEFixtures.textDelta("Partial") + padding).utf8)
+        let stub = StubResponse(chunks: [first], hangs: true)
+        let f = makeProvider(stub)
+
+        let loopExited = Locked(false)
+        let sawCancelledAfterLoop = Locked<Bool?>(nil)
+        let gotDelta = Locked(false)
+        let task = Task<Outcome, Error> {
+            var text = ""
+            for try await d in f.provider.transform(text: "x", instruction: "y", context: context) {
+                text += d
+                gotDelta.withLock { $0 = true }
+            }
+            loopExited.withLock { $0 = true }
+            sawCancelledAfterLoop.withLock { $0 = Task.isCancelled }
+            // Documented pattern: check cancellation before using the accumulated text.
+            do { try Task.checkCancellation() } catch { return .cancelled }
+            return .completed(text)
+        }
+        try await waitUntil { gotDelta.withLock { $0 } }
+        task.cancel()
+        let outcome = try await task.value
+        #expect(loopExited.withLock { $0 })
+        #expect(sawCancelledAfterLoop.withLock { $0 } == true)
+        #expect(outcome == .cancelled)
+    }
+
     @Test func cancelledBeforeFirstByteStopsTheRequest() async throws {
         let stub = StubResponse(chunks: [], hangs: true)
         let f = makeProvider(stub)

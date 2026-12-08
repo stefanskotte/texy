@@ -72,6 +72,12 @@ extension AgentError: LocalizedError {
 
 public protocol AgentProvider: Sendable {
     var id: String { get }
-    /// Yields text deltas. Finishes normally only when the model ends its turn.
+    /// Yields text deltas. The stream finishes normally only when the model ends its turn;
+    /// every other outcome throws an `AgentError`.
+    ///
+    /// Exception: if the consumer's Task is cancelled, `AsyncThrowingStream` may end iteration
+    /// without throwing. Consumers MUST call `try Task.checkCancellation()` (or check
+    /// `Task.isCancelled`) after the loop, before using the accumulated text, and treat
+    /// cancellation as a rollback.
     func transform(text: String, instruction: String, context: AgentContext) -> AsyncThrowingStream<String, Error>
 }

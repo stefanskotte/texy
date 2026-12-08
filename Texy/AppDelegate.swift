@@ -26,7 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var reportedKeymapProblem: String?
     private var reportedSettingsProblem: String?
 
-    // Texy restores its own session; AppKit's window restoration stays out of it.
+    // Opts in to secure coding of restorable state (AppKit warns on macOS 14+ without it). It doesn't
+    // switch restoration off: main.swift's defaults and `isRestorable = false` on every window do.
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

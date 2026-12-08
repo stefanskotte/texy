@@ -23,7 +23,7 @@ public final class FileWatcher: @unchecked Sendable {
         self.queue = queue
         self.onChange = onChange
         work.async { [self] in
-            if !open() { retryOpen(attempt: 1, notifyOnSuccess: false) }
+            if !open() { retryOpen(attempt: 1) }
         }
     }
 
@@ -52,7 +52,7 @@ public final class FileWatcher: @unchecked Sendable {
                 self.source = nil
                 // Notify either way: a deleted file is a change too (watchers check what's there).
                 // If it comes back within the retry window, that is reported again.
-                if !self.open() { self.retryOpen(attempt: 1, notifyOnSuccess: true) }
+                if !self.open() { self.retryOpen(attempt: 1) }
                 self.scheduleNotify()
             } else {
                 self.scheduleNotify()
@@ -64,14 +64,14 @@ public final class FileWatcher: @unchecked Sendable {
         return true
     }
 
-    private func retryOpen(attempt: Int, notifyOnSuccess: Bool) {
+    private func retryOpen(attempt: Int) {
         guard !stopped, attempt <= Self.maxRetries else { return }
         work.asyncAfter(deadline: .now() + Self.retryInterval) { [self] in
             guard !stopped, source == nil else { return }
             if open() {
                 scheduleNotify()
             } else {
-                retryOpen(attempt: attempt + 1, notifyOnSuccess: notifyOnSuccess)
+                retryOpen(attempt: attempt + 1)
             }
         }
     }

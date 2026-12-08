@@ -1,5 +1,4 @@
 import AppKit
-import os
 
 StartupMetrics.beginLaunch()
 EditorFactory.prewarm()

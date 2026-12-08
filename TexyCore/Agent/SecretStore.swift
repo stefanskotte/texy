@@ -7,8 +7,6 @@ public protocol SecretStoring: Sendable {
     func delete() throws
 }
 
-public typealias SecretStore = SecretStoring
-
 public struct KeychainError: Error, Equatable, Sendable, LocalizedError {
     public let status: OSStatus
     public var errorDescription: String? { "Keychain error \(status)" }

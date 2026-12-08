@@ -51,7 +51,7 @@ public struct ClaudeProvider: AgentProvider {
         }
 
         let model = ModelCatalog.info(settings.model)
-        let maxTokens = settings.maxTokens ?? model?.maxOutputTokens ?? ModelCatalog.unknownMaxOutputTokens
+        let maxTokens = AgentLimits.maxOutputTokens(settings)   // the same budget AgentRun's size guard uses
         // The reply is roughly as long as the input, so the output budget is the binding limit.
         let estimatedTokens = (text.utf8.count + Self.charsPerToken - 1) / Self.charsPerToken
         if estimatedTokens > maxTokens {

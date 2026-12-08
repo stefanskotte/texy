@@ -60,6 +60,9 @@ final class Tab {
     var isLoading = false
     /// A background save is in flight.
     var isSaving = false
+    /// An agent run targets this tab: the editor is read-only and undo is off until it ends, so the
+    /// text the result replaces can't change under it (spec 7.6, builder's call: the whole buffer).
+    var isAgentLocked = false
     /// Set by "Reopen with Encoding": reload and revert decode with it instead of detecting.
     var forcedEncoding: String.Encoding?
     /// The user chose "Open Anyway" for a binary-looking file: reloads accept it too.

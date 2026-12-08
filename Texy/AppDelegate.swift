@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let router = CommandRouter()
     private var documentController: DocumentController?
     private var session: SessionCoordinator?
+    /// Created on the first agent command (spec 7.2: nothing of the agent at launch).
+    private var agent: AgentController?
     /// Files to open that arrived before the first frame (Finder, Dock, `open -a Texy file`).
     private var pendingOpenURLs: [URL] = []
 
@@ -71,6 +73,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        agent?.shutdown()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Hot exit: every tab's text and the session are written, and Texy quits without asking. Only a
@@ -105,8 +111,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Commands
 
-    /// Handlers for the implemented commands. Commands of later tasks (agent: Task 14, settings:
-    /// Task 15, updates) have no handler yet, so their items are disabled.
+    /// The agent bar's controller, created on first use.
+    private func agentController() -> AgentController? {
+        if let agent { return agent }
+        guard let wc = windowController else { return nil }
+        let created = AgentController(windowController: wc, store: KeychainSecretStore(),
+                                      historyURL: Self.supportDirectory.appending(path: "agent-history.json"))
+        wc.agent = created
+        agent = created
+        return created
+    }
+
+    /// Handlers for the implemented commands. Commands of later tasks (settings: Task 15, updates)
+    /// have no handler yet, so their items are disabled.
     private func installHandlers() {
         var h: [CommandID: () -> Void] = [:]
         var enabled: [CommandID: () -> Bool] = [:]
@@ -210,6 +227,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return wc.tabs.tabs.count > 1 && wc.acceptsCommands
             }
         }
+
+        // Agent (spec 7.6).
+        h[.agentOpen] = { [weak self] in
+            guard let self, self.windowController?.editorAvailable == true else { return }
+            self.agentController()?.open()
+        }
+        enabled[.agentOpen] = { [weak self] in self?.windowController?.editorAvailable ?? false }
+        h[.agentRepeatLast] = { [weak self] in
+            guard let self, self.windowController?.editorAvailable == true else { return }
+            self.agentController()?.repeatLast()
+        }
+        enabled[.agentRepeatLast] = { [weak self] in
+            guard let self, self.windowController?.editorAvailable == true else { return false }
+            return !(self.agent?.isRunning ?? false)
+        }
+        h[.agentCancel] = { [weak self] in self?.agent?.cancel() }
+        enabled[.agentCancel] = { [weak self] in self?.agent?.canCancel ?? false }
+        h[.agentSetApiKey] = { [weak self] in
+            guard let self, self.windowController?.acceptsCommands == true else { return }
+            self.agentController()?.setAPIKey()
+        }
+        enabled[.agentSetApiKey] = { [weak self] in self?.windowController?.acceptsCommands ?? false }
 
         router.handlers = h
         router.validators = enabled

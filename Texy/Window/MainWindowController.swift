@@ -96,6 +96,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var onSessionStateChange: (() -> Void)?
 
     var statusBar: StatusBarView { content.statusBar }
+    /// Holds the active tab's scroll view; the agent preview is laid over it.
+    var editorContainer: NSView { content.editorContainer }
+    /// Created on first use of an agent command (never at launch). Told about tab switches, tab
+    /// closes and the window closing, so a run never outlives its tab.
+    weak var agent: AgentController?
     var activeTextView: EditorTextView? { tabs.active?.view?.text }
 
     init(settings: Settings, theme: Theme) {
@@ -233,6 +238,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Closes `tab` without asking (the caller asked, or the tab has nothing to lose).
     func close(_ tab: Tab) {
         guard tabs.tab(id: tab.id) != nil else { return }   // already closed (e.g. a second prompt)
+        agent?.tabWillClose(tab)
         let wasLast = tabs.tabs.count == 1
         if shownTab === tab { shownTab = nil }
         if let text = tab.view?.text {
@@ -264,6 +270,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Swaps the editor container's scroll view to `tab`'s, creating its views on first activation.
     private func show(_ tab: Tab?) {
+        agent?.activeTabWillChange(to: tab)
         if let old = shownTab {
             old.captureViewState()
             old.view?.scroll.removeFromSuperview()
@@ -287,8 +294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onSessionStateChange?()
         if let view = tab.view {
             configureLineCommands(view.text, for: tab)
-            if view.text.isEditable == tab.isLoading { view.text.isEditable = !tab.isLoading }
-            view.text.blocksUndo = tab.isLoading
+            applyEditability(tab)
             if tab.forceNoWrap, view.text.textContainer?.widthTracksTextView == true {
                 EditorFactory.applyWrap(false, to: view)
             }
@@ -301,6 +307,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         updateStatus()
         updateLoadingIndicator(tab)
         updateBanner(tab)
+    }
+
+    /// Read-only with undo off while the tab loads or an agent run targets it.
+    func applyEditability(_ tab: Tab) {
+        guard let text = tab.view?.text else { return }
+        let locked = tab.isLoading || tab.isAgentLocked
+        if text.isEditable == locked { text.isEditable = !locked }
+        text.blocksUndo = locked
+    }
+
+    /// Puts `bar` in the slot between the editor and the status bar, or empties the slot (nil).
+    func setAgentBar(_ bar: NSView?, height: CGFloat) {
+        let slot = content.agentSlot
+        if let bar {
+            if bar.superview !== slot {
+                bar.frame = slot.bounds
+                bar.autoresizingMask = [.width, .height]
+                slot.addSubview(bar)
+            }
+            content.agentHeight = height
+        } else {
+            content.agentHeight = 0
+        }
+        content.layoutSubtreeIfNeeded()
     }
 
     private func updateBanner(_ tab: Tab) {
@@ -535,9 +565,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: NSWindowDelegate
 
-    /// None while the active tab is loading, so Undo and Redo are disabled until its text arrives.
+    /// None while the active tab is loading (Undo and Redo wait for its text) or locked by an agent run.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
-        guard let tab = tabs.active, !tab.isLoading else { return nil }
+        guard let tab = tabs.active, !tab.isLoading, !tab.isAgentLocked else { return nil }
         return tab.undoManager
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        agent?.windowWillClose()
     }
 }

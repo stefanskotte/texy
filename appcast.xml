@@ -15,7 +15,6 @@
       <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.1</sparkle:fullReleaseNotesLink>
       <description><![CDATA[<ul dir="auto">
 <li>Settings → General has a new "Default app" section: make Texy the default app for plain text (.txt), CSV and log files in one click. macOS asks you to confirm.</li>
-<li>Fixed: a wide file restored or opened with line numbers on no longer starts with its first characters hidden under the line numbers.</li>
 </ul>]]></description>
       <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.1/Texy-0.1.1.dmg" length="3715734" type="application/x-apple-diskimage"
                  sparkle:edSignature="9tukvGd8K/kuERxFKM4qdkUBZY0I43YWwXh+0qP4tPQGsGZ0Uz5t6sA0t0486TVtS3z+VhVuTGkIZFQ68VfyCw=="/>

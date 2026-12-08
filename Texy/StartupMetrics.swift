@@ -24,19 +24,23 @@ enum StartupMetrics {
         os_signpost(.begin, log: log, name: "launch", signpostID: launchID)
     }
 
-    /// Waits until `view` has drawn and Core Animation has committed that frame, then calls
-    /// `firstFrameDrawn()`. A one-shot run-loop observer runs after CA's own commit observer
-    /// (order 2000000), then flushes explicitly to be sure the frame reached the render server.
+    /// Waits until `hasDrawn` (the editor's first real draw) is true and Core Animation has
+    /// committed that frame, then calls `firstFrameDrawn()` and then `afterFrame` (work deferred
+    /// past first frame, e.g. building the menu bar). A one-shot run-loop observer runs after CA's
+    /// own commit observer (order 2000000), then flushes explicitly to be sure the frame reached the
+    /// render server. With --measure-startup the process exits before `afterFrame` runs.
     @MainActor
-    static func stopAfterFirstFrame(of view: ContentView) {
+    static func stopAfterFirstFrame(hasDrawn: @escaping @MainActor () -> Bool,
+                                    afterFrame: @escaping @MainActor () -> Void = {}) {
         var observer: CFRunLoopObserver?
         observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
                                                       true, 2_000_001) { obs, _ in
             MainActor.assumeIsolated {
-                guard view.hasDrawn else { return }
+                guard hasDrawn() else { return }
                 CATransaction.flush()
                 CFRunLoopObserverInvalidate(obs)
                 firstFrameDrawn()
+                afterFrame()
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)

@@ -1,0 +1,171 @@
+import AppKit
+
+/// The plain-text editor view. Draws the current-line highlight under the text and records its
+/// first draw so startup can be timed to a real editor frame.
+final class EditorTextView: NSTextView {
+    private(set) var hasDrawn = false
+
+    /// Background of the line holding the caret; nil disables the highlight.
+    var currentLineColor: NSColor? {
+        didSet { needsDisplay = true }
+    }
+
+    // MARK: No-wrap width
+
+    /// Wrap off: the view keeps a width it manages itself instead of being horizontally resizable.
+    /// A horizontally resizable NSTextView sizes itself from `usedRect(for:)`, which unions every
+    /// laid-out line fragment on each scroll step (about 30 ms per step on a 1M-line file). Here the
+    /// width grows to the widest line laid out in the visible range, and resets on a full replace.
+    var managesNoWrapWidth = false {
+        didSet {
+            widestLine = 0
+            if managesNoWrapWidth {
+                startWidthObservers()
+                updateNoWrapWidth()
+            }
+        }
+    }
+    private var widestLine: CGFloat = 0
+    private var widthUpdatePending = false
+    private var widthObserversStarted = false
+
+    private func startWidthObservers() {
+        guard !widthObserversStarted, let clip = enclosingScrollView?.contentView else { return }
+        widthObserversStarted = true
+        let center = NotificationCenter.default
+        clip.postsBoundsChangedNotifications = true
+        clip.postsFrameChangedNotifications = true
+        center.addObserver(self, selector: #selector(clipDidChange(_:)), name: NSView.boundsDidChangeNotification, object: clip)
+        center.addObserver(self, selector: #selector(clipDidChange(_:)), name: NSView.frameDidChangeNotification, object: clip)
+        center.addObserver(self, selector: #selector(storageDidProcessEditing(_:)),
+                           name: NSTextStorage.didProcessEditingNotification, object: textStorage)
+    }
+
+    @objc private func clipDidChange(_ note: Notification) { scheduleWidthUpdate() }
+
+    @objc private func storageDidProcessEditing(_ note: Notification) {
+        guard let storage = textStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        if storage.editedRange.location == 0, storage.editedRange.length == storage.length { widestLine = 0 }
+        scheduleWidthUpdate()
+    }
+
+    /// Coalesced and deferred: never resizes during layout, tiling or an edit.
+    private func scheduleWidthUpdate() {
+        guard managesNoWrapWidth, !widthUpdatePending else { return }
+        widthUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.widthUpdatePending = false
+            self.updateNoWrapWidth()
+        }
+    }
+
+    /// After a user edit (the storage is done editing): widen at once and keep the caret in view,
+    /// so typing past the right edge scrolls instead of leaving the caret off-screen.
+    override func didChangeText() {
+        super.didChangeText()
+        if managesNoWrapWidth, updateNoWrapWidth() { scrollRangeToVisible(selectedRange()) }
+    }
+
+    /// Returns true when the width grew.
+    @discardableResult
+    private func updateNoWrapWidth() -> Bool {
+        guard managesNoWrapWidth, let layoutManager, let textContainer,
+              enclosingScrollView != nil, textStorage?.editedMask.isEmpty ?? true else { return false }
+        let glyphs = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        var widest = widestLine
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in
+            widest = max(widest, used.maxX)
+        }
+        widestLine = widest
+        let target = fittedWidth(proposed: frame.width)
+        guard frame.width != target else { return false }
+        let grew = target > frame.width
+        setFrameSize(NSSize(width: target, height: frame.height))
+        return grew
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        hasDrawn = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let color = currentLineColor, let lineRect = currentLineRect() else { return }
+        lastLineRect = lineRect
+        guard lineRect.intersects(rect) else { return }
+        color.setFill()
+        lineRect.intersection(rect).fill()
+    }
+
+    /// The highlight rect last computed, so a selection change can invalidate it without layout.
+    private var lastLineRect: NSRect?
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        guard currentLineColor != nil else { return }
+        // Layout (and glyph generation) is not allowed while the storage is mid-edit; then fall
+        // back to redrawing the visible rect, which recomputes the highlight at draw time.
+        guard let storage = textStorage, storage.editedMask.isEmpty, let new = currentLineRect() else {
+            setNeedsDisplay(visibleRect)
+            return
+        }
+        if new != lastLineRect {
+            if let old = lastLineRect { setNeedsDisplay(old) }
+            setNeedsDisplay(new)
+            lastLineRect = new
+        }
+    }
+
+    /// The width the view should have: the clip view's visible width (the clip extends under the
+    /// line-number ruler, so its insets are subtracted), or with wrap off at least the widest line
+    /// seen. Uses only cached values, never layout, so it is safe while tiling or editing.
+    private func fittedWidth(proposed: CGFloat) -> CGFloat {
+        guard let clip = superview as? NSClipView else { return proposed }
+        let visibleWidth = clip.bounds.width - clip.contentInsets.left - clip.contentInsets.right
+        guard managesNoWrapWidth else { return visibleWidth }
+        let caretRoom: CGFloat = 20
+        return ceil(max(visibleWidth, widestLine + 2 * textContainerInset.width + caretRoom))
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        // Autoresizing would size us to the whole clip view, including the part under the ruler.
+        // Fixing the width here, synchronously, keeps the first frame right and avoids a second
+        // layout and display pass that a deferred correction would cause.
+        let newSize = NSSize(width: fittedWidth(proposed: newSize.width), height: newSize.height)
+        super.setFrameSize(newSize)
+        // The highlight spans the full width. No layout here: this runs during tiling, which can
+        // happen while the text storage is editing.
+        if currentLineColor != nil, newSize.width != oldWidth, let r = lastLineRect {
+            setNeedsDisplay(NSRect(x: bounds.minX, y: r.minY, width: bounds.width, height: r.height))
+        }
+    }
+
+    /// Full-width rect of the line fragment holding the caret, in view coordinates. Only the caret's
+    /// fragment is used (not the whole wrapped paragraph), so this never lays out long lines.
+    private func currentLineRect() -> NSRect? {
+        guard let layoutManager else { return nil }
+        let caret = selectedRange().location
+        let length = textStorage?.length ?? 0
+        let fragment: NSRect
+        if caret >= length, length == 0 || isLineTerminator(at: length - 1) {
+            fragment = layoutManager.extraLineFragmentRect
+            if fragment.isEmpty { return nil }
+        } else {
+            let glyph = layoutManager.glyphIndexForCharacter(at: min(caret, max(length - 1, 0)))
+            fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        let origin = textContainerOrigin
+        return NSRect(x: bounds.minX, y: fragment.minY + origin.y, width: bounds.width, height: fragment.height)
+    }
+
+    private func isLineTerminator(at index: Int) -> Bool {
+        guard let s: NSString = textStorage?.mutableString, index >= 0, index < s.length else { return false }
+        let c = s.character(at: index)
+        return c == 0x0A || c == 0x0D
+    }
+}

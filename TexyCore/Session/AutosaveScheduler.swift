@@ -12,8 +12,9 @@ public final class AutosaveScheduler {
     /// Latest snapshot closure for ids with changes not yet captured by a write.
     private var pending: [UUID: @MainActor () -> String] = [:]
     private var timers: [UUID: Task<Void, Never>] = [:]
-    /// In-flight write token per id. Tokens let late completions (after a flush) be ignored for state.
-    private var inFlight: [UUID: Int] = [:]
+    /// In-flight write (token + text) per id. A flush supersedes tokens; late completions of
+    /// superseded writes report nothing, so a stale result can never mask the flush's result.
+    private var inFlight: [UUID: (token: Int, text: String)] = [:]
     private var nextToken = 0
 
     public init(
@@ -53,7 +54,7 @@ public final class AutosaveScheduler {
         let text = snapshot()
         nextToken += 1
         let token = nextToken
-        inFlight[id] = token
+        inFlight[id] = (token, text)
         let writer = self.writer
         queue.async { [weak self] in
             let result = Result { try writer.writeBuffer(id: id, text: text) }
@@ -62,9 +63,14 @@ public final class AutosaveScheduler {
     }
 
     private func writeFinished(id: UUID, token: Int, result: Result<Void, Error>) {
-        if inFlight[id] == token {
-            inFlight[id] = nil
-            if pending[id] != nil { schedule(id) }
+        guard let current = inFlight[id], current.token == token else { return }
+        inFlight[id] = nil
+        if pending[id] != nil {
+            schedule(id)
+        } else if case .failure = result {
+            // Keep the text for the quit-time flush; no auto-retry.
+            let text = current.text
+            pending[id] = { text }
         }
         onWriteResult(id, result)
     }
@@ -76,10 +82,15 @@ public final class AutosaveScheduler {
         timers.removeAll()
         // Drain the queue; we are on main, not on the queue, so this cannot self-deadlock.
         queue.sync {}
-        // Completion callbacks for drained writes are queued on main behind us; their tokens
-        // no longer match, so they only report results.
+        // Completions of drained writes are queued on main behind us. Their result is not yet
+        // known here, so redo any in-flight write that has no newer pending text (idempotent)
+        // and report it now; superseding the tokens silences the late completions.
+        var work = pending
+        for (id, entry) in inFlight where work[id] == nil {
+            let text = entry.text
+            work[id] = { text }
+        }
         inFlight.removeAll()
-        let work = pending
         pending.removeAll()
         for (id, snapshot) in work {
             let text = snapshot()

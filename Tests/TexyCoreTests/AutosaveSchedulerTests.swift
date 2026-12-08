@@ -143,4 +143,44 @@ struct AutosaveSchedulerTests {
         s.flushAllSync()
         #expect(w.calls.map { $0.1 } == ["old", "new"])
     }
+
+    @Test func inFlightFailureIsReportedBeforeFlushReturns() async {
+        let w = FakeWriter()
+        w.error = Boom()
+        let gate = DispatchSemaphore(value: 0)
+        w.gate = gate
+        var results: [(UUID, Bool)] = []
+        let s = AutosaveScheduler(delay: .milliseconds(10), writer: w) { id, r in
+            if case .failure = r { results.append((id, false)) } else { results.append((id, true)) }
+        }
+        let id = UUID()
+        s.bufferDidChange(id: id) { "last" }
+        await waitUntil { w.started >= 1 }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() }
+        s.flushAllSync()
+        #expect(results.contains { $0.0 == id && $0.1 == false })
+        #expect(!results.contains { $0.1 == true })
+        let n = results.count
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(results.count == n) // no stale late result
+    }
+
+    @Test func asyncFailureKeepsTextForFlushRetry() async {
+        let w = FakeWriter()
+        w.error = Boom()
+        var results: [Bool] = []
+        let s = AutosaveScheduler(delay: .milliseconds(10), writer: w) { _, r in
+            if case .failure = r { results.append(false) } else { results.append(true) }
+        }
+        let id = UUID()
+        s.bufferDidChange(id: id) { "keep me" }
+        await waitUntil { !results.isEmpty }
+        #expect(results == [false])
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(w.calls.count == 1) // no auto-reschedule
+        w.error = nil
+        s.flushAllSync()
+        #expect(w.calls.count == 2 && w.calls[1].1 == "keep me")
+        #expect(results == [false, true])
+    }
 }

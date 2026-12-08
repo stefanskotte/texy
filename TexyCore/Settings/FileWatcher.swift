@@ -44,7 +44,7 @@ public final class FileWatcher: @unchecked Sendable {
         let fd = Darwin.open(path, O_EVTONLY)
         guard fd >= 0 else { return false }
         let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .extend], queue: work)
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .extend, .attrib], queue: work)
         src.setEventHandler { [weak self, weak src] in
             guard let self, let src, self.source === src else { return }
             if !src.data.isDisjoint(with: [.delete, .rename]) {

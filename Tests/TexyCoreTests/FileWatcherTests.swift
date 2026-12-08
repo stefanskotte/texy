@@ -48,6 +48,24 @@ import Foundation
         }
     }
 
+    /// Truncating in place (`: > file`, `open(O_TRUNC)` with nothing written) changes only the
+    /// size, which arrives as an attribute change, not a write.
+    @Test func watcherReportsTruncation() async throws {
+        let dir = try TempDir.make()
+        let url = dir.appending(path: "trunc.txt")
+        try Data("some text".utf8).write(to: url)
+        let queue = DispatchQueue(label: "watcher-test-5")
+        try await confirmation(expectedCount: 1...) { confirm in
+            let watcher = FileWatcher(url: url, queue: queue) { confirm() }
+            try await Task.sleep(for: .milliseconds(150))
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+            try handle.close()
+            try await Task.sleep(for: .milliseconds(400))
+            watcher.stop()
+        }
+    }
+
     @Test func stopSilencesCallbacks() async throws {
         let dir = try TempDir.make()
         let url = dir.appending(path: "f.json")

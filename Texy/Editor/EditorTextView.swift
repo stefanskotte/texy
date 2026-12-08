@@ -7,7 +7,10 @@ final class EditorTextView: NSTextView {
 
     /// The tab's undo manager, so each tab keeps its own history whichever window shows it.
     var documentUndoManager: UndoManager?
-    override var undoManager: UndoManager? { documentUndoManager ?? super.undoManager }
+    /// While the tab's text is loading: no undo or redo (a step applied now would be overwritten
+    /// when the text arrives), and nothing is recorded.
+    var blocksUndo = false
+    override var undoManager: UndoManager? { blocksUndo ? nil : documentUndoManager ?? super.undoManager }
 
     /// Line-command settings: what Indent inserts, the width Outdent removes, and the line break a
     /// duplicated last line gets.

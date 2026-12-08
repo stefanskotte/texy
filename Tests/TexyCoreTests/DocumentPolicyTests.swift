@@ -185,6 +185,29 @@ struct DirtyTrackerSavePointTests {
         undo.endUndoGrouping()
     }
 
+    /// A save point recorded while an undo group is still open (a reload's explicit group nested in
+    /// AppKit's event group, which closes at the end of the run-loop turn) is the state after that
+    /// group closes: clean right away and once it closes, dirty after undoing the reload.
+    @Test func savePointInsideOpenGroupCountsTheGroup() {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let tracker = DirtyTracker(undoManager: undo)
+        let box = Box()
+        edit(undo, box)
+        undo.beginUndoGrouping()   // the event group
+        edit(undo, box)            // the reload, nested
+        tracker.markSaved()
+        #expect(!tracker.isDirty)
+        undo.endUndoGrouping()     // end of the run-loop turn
+        #expect(!tracker.isDirty)
+        undo.undo()
+        #expect(tracker.isDirty)
+        undo.redo()
+        #expect(!tracker.isDirty)
+        edit(undo, box)
+        #expect(tracker.isDirty)
+    }
+
     /// A background save snapshots the text at change count N; edits made while it writes keep the
     /// tab dirty, and undoing back to N is clean.
     @Test func savePointAtSnapshotCount() {
@@ -262,5 +285,36 @@ struct EncodingShortNameTests {
     @Test func bomIsShownForUTF8Only() {
         #expect(EncodingCatalog.shortName(for: .utf8, hasBOM: true) == "UTF-8 with BOM")
         #expect(EncodingCatalog.shortName(for: .utf16LittleEndian, hasBOM: true) == "UTF-16 LE")
+    }
+}
+
+struct FixRound1PolicyTests {
+    private let a = FileStamp(modDate: Date(timeIntervalSince1970: 100), size: 10)
+    private let b = FileStamp(modDate: Date(timeIntervalSince1970: 200), size: 12)
+
+    /// Saving over a file that changed on disk since it was loaded, saved or "kept" must ask.
+    @Test func saveConflictDecision() {
+        #expect(!SaveConflict.exists(known: a, current: a, createIfMissing: false))
+        #expect(SaveConflict.exists(known: a, current: b, createIfMissing: false))
+        // Gone: the missing-file flow handles it, not a conflict.
+        #expect(!SaveConflict.exists(known: a, current: nil, createIfMissing: false))
+        // Save As / re-create: the user chose the target (the save panel asks about replacing).
+        #expect(!SaveConflict.exists(known: a, current: b, createIfMissing: true))
+        // Never stamped but a file is there: ask.
+        #expect(SaveConflict.exists(known: nil, current: b, createIfMissing: false))
+        #expect(SaveConflict.message(fileName: "x.txt") == "“x.txt” was changed by another application.")
+    }
+
+    /// Picking the encoding a document already has keeps its BOM state (no silent BOM toggle).
+    @Test func sameEncodingKeepsBOM() {
+        #expect(!EncodingChange.bom(for: .utf16LittleEndian, utf8BOM: false, current: .utf16LittleEndian, currentBOM: false))
+        #expect(EncodingChange.bom(for: .utf16LittleEndian, utf8BOM: false, current: .utf16LittleEndian, currentBOM: true))
+        #expect(!EncodingChange.bom(for: .utf32BigEndian, utf8BOM: false, current: .utf32BigEndian, currentBOM: false))
+        // A different encoding follows the conversion rules.
+        #expect(EncodingChange.bom(for: .utf16BigEndian, utf8BOM: false, current: .utf16LittleEndian, currentBOM: false))
+        #expect(!EncodingChange.bom(for: .windowsCP1252, utf8BOM: false, current: .utf8, currentBOM: true))
+        // UTF-8 has two explicit menu entries: the choice decides.
+        #expect(EncodingChange.bom(for: .utf8, utf8BOM: true, current: .utf8, currentBOM: false))
+        #expect(!EncodingChange.bom(for: .utf8, utf8BOM: false, current: .utf8, currentBOM: true))
     }
 }

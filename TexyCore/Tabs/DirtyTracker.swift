@@ -9,6 +9,8 @@ public final class DirtyTracker {
     public private(set) var changeCount = 0
     private var savedCount: Int? = 0
     private var marked = false
+    /// `markSaved()` ran inside an open undo group: the save point is the count once it closes.
+    private var savePending = false
     /// The change count of a save in flight, and whether that state is still reachable by undo/redo.
     private var snapshot: (count: Int, reachable: Bool, markedSince: Bool)?
     private let undoManager: UndoManager
@@ -17,7 +19,7 @@ public final class DirtyTracker {
     /// Called with the new `isDirty` when it changes.
     public var onChange: ((Bool) -> Void)?
 
-    public var isDirty: Bool { marked || savedCount != changeCount }
+    public var isDirty: Bool { marked || (!savePending && savedCount != changeCount) }
 
     public init(undoManager: UndoManager) {
         self.undoManager = undoManager
@@ -40,6 +42,10 @@ public final class DirtyTracker {
             if let saved = tracker.savedCount, tracker.changeCount < saved { tracker.savedCount = nil }
             if let snap = tracker.snapshot, tracker.changeCount < snap.count { tracker.snapshot?.reachable = false }
             tracker.changeCount += 1
+            if tracker.savePending {
+                tracker.savePending = false
+                tracker.savedCount = tracker.changeCount
+            }
         }
         observe(.NSUndoManagerDidUndoChange) { $0.changeCount -= 1 }
         observe(.NSUndoManagerDidRedoChange) { $0.changeCount += 1 }
@@ -49,9 +55,13 @@ public final class DirtyTracker {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
+    /// Records the current text as saved. Inside an open undo group (e.g. AppKit's event group, which
+    /// an explicit group at level 0 nests in), the save point is the count once that group closes:
+    /// the change being made in it is part of the saved state.
     public func markSaved() {
         let before = isDirty
         savedCount = changeCount
+        savePending = undoManager.groupingLevel > 0
         marked = false
         if isDirty != before { onChange?(isDirty) }
     }
@@ -71,6 +81,7 @@ public final class DirtyTracker {
         let reachable = snapshot.map { $0.count != count || $0.reachable } ?? true
         let markedSince = snapshot?.markedSince ?? false   // e.g. an encoding change while saving
         snapshot = nil
+        savePending = false
         savedCount = reachable ? count : nil
         marked = markedSince
         if isDirty != before { onChange?(isDirty) }

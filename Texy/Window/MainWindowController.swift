@@ -234,6 +234,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let view = tab.view {
             configureLineCommands(view.text, for: tab)
             if view.text.isEditable == tab.isLoading { view.text.isEditable = !tab.isLoading }
+            view.text.blocksUndo = tab.isLoading
             if tab.forceNoWrap, view.text.textContainer?.widthTracksTextView == true {
                 EditorFactory.applyWrap(false, to: view)
             }
@@ -451,5 +452,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: NSWindowDelegate
 
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { tabs.active?.undoManager }
+    /// None while the active tab is loading, so Undo and Redo are disabled until its text arrives.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        guard let tab = tabs.active, !tab.isLoading else { return nil }
+        return tab.undoManager
+    }
 }

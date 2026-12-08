@@ -96,6 +96,15 @@ public enum EncodingChange {
         }
     }
 
+    /// Like `bom(for:utf8BOM:)`, but choosing the encoding the document already has keeps its BOM
+    /// state, so re-picking "UTF-16 LE" on a BOM-less file doesn't add one. UTF-8 has explicit
+    /// with/without-BOM choices, so `utf8BOM` decides there.
+    public static func bom(for encoding: String.Encoding, utf8BOM: Bool,
+                           current: String.Encoding, currentBOM: Bool) -> Bool {
+        if encoding == current, encoding != .utf8 { return currentBOM }
+        return bom(for: encoding, utf8BOM: utf8BOM)
+    }
+
     public static func message(for error: CodecError) -> String {
         switch error {
         case let .unrepresentable(character, line, column, encoding):
@@ -105,6 +114,22 @@ public enum EncodingChange {
         case let .undecodable(encoding):
             return "The text can't be converted to \(EncodingCatalog.info(for: encoding).name)."
         }
+    }
+}
+
+// MARK: Save conflicts
+
+public enum SaveConflict {
+    /// True when saving to the document's own file would overwrite a change made on disk since the
+    /// last load, save or "Keep Mine" (`known`). A missing file is not a conflict (the missing-file
+    /// flow handles it), nor is Save As or re-creating (`createIfMissing`): the user chose the target.
+    public static func exists(known: FileStamp?, current: FileStamp?, createIfMissing: Bool) -> Bool {
+        guard !createIfMissing, let current else { return false }
+        return current != known
+    }
+
+    public static func message(fileName: String) -> String {
+        "“\(fileName)” was changed by another application."
     }
 }
 

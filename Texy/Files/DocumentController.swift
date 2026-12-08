@@ -228,16 +228,22 @@ final class DocumentController: NSObject, NSMenuDelegate {
         tab.isLoaded = true
     }
 
-    /// Replaces the tab's text with a fresh load: the undo stack resets and the tab is clean.
-    /// `selection` (e.g. the caret before a reload) is clamped to the new text; the scroll position
-    /// is kept.
-    private func install(_ loaded: LoadedFile, in tab: Tab, selection: NSRange) {
+    /// Replaces the tab's text with a fresh load; the tab is clean afterwards. `undoable` (reload,
+    /// revert) makes the replacement one undo step, so the text it replaces is never lost; otherwise
+    /// (first load, reopen with an encoding) the undo stack resets. `selection` (e.g. the caret before
+    /// a reload) is clamped to the new text; the scroll position is kept.
+    private func install(_ loaded: LoadedFile, in tab: Tab, selection: NSRange, undoable: Bool = false) {
         let scrollY = tab.view?.scroll.contentView.bounds.origin.y
         let attributes = tab.view?.text.typingAttributes ?? [:]
-        tab.storage.setAttributedString(NSAttributedString(string: loaded.decoded.text, attributes: attributes))
-        apply(loaded, to: tab)
-        tab.undoManager.removeAllActions()
-        tab.isDirty = false
+        let new = NSAttributedString(string: loaded.decoded.text, attributes: attributes)
+        if undoable {
+            replaceAllUndoably(tab, with: new) { self.apply(loaded, to: tab) }
+        } else {
+            tab.storage.setAttributedString(new)
+            apply(loaded, to: tab)
+            tab.undoManager.removeAllActions()
+        }
+        tab.isDirty = false   // the save point: undoing the reload makes the tab dirty again
         let clamped = SelectionClamp.clamp(selection, length: tab.storage.length)
         if let view = tab.view {
             view.text.setSelectedRange(clamped)
@@ -249,6 +255,50 @@ final class DocumentController: NSObject, NSMenuDelegate {
             tab.savedSelection = clamped
         }
         didLoad(tab)
+    }
+
+    /// Replaces all of the tab's text as one undo step named "Reload", together with the format
+    /// change `applyFormat` makes (encoding, BOM, line ending), which undo and redo restore too.
+    private func replaceAllUndoably(_ tab: Tab, with new: NSAttributedString, applyFormat: () -> Void) {
+        let undo = tab.undoManager
+        let full = NSRange(location: 0, length: tab.storage.length)
+        let text = tab.view?.text
+        if text != nil { wc.tabDidChangeDocument(tab) }   // editable again if it was loading
+        text?.breakUndoCoalescing()
+        undo.beginUndoGrouping()
+        if let text, text.shouldChangeText(in: full, replacementString: new.string) {
+            tab.storage.replaceCharacters(in: full, with: new)
+            text.didChangeText()
+        } else {
+            // No editor yet (a tab never shown): register the inverse directly on the storage.
+            replaceStorageUndoably(tab.storage, with: new, undo: undo)
+        }
+        setFormatUndoably(tab, applyFormat)
+        undo.endUndoGrouping()
+        undo.setActionName("Reload")
+        text?.breakUndoCoalescing()
+    }
+
+    private func replaceStorageUndoably(_ storage: NSTextStorage, with new: NSAttributedString, undo: UndoManager) {
+        let old = NSAttributedString(attributedString: storage)
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: new)
+        undo.registerUndo(withTarget: storage) { [weak self] storage in
+            MainActor.assumeIsolated { self?.replaceStorageUndoably(storage, with: old, undo: undo) }
+        }
+    }
+
+    /// Runs `change` (which may set the encoding, BOM and line ending) and registers the inverse of
+    /// those three, so undo and redo of a reload restore them. The disk stamp isn't part of it:
+    /// undoing a reload doesn't change the file.
+    private func setFormatUndoably(_ tab: Tab, _ change: () -> Void) {
+        let old = (tab.encoding, tab.hasBOM, tab.lineEnding)
+        change()
+        tab.undoManager.registerUndo(withTarget: tab) { [weak self] tab in
+            MainActor.assumeIsolated {
+                self?.setFormatUndoably(tab) { (tab.encoding, tab.hasBOM, tab.lineEnding) = old }
+            }
+        }
+        wc.tabDidChangeDocument(tab)
     }
 
     /// After any load: the long-line guard, the UI refresh and the file watcher.
@@ -269,8 +319,9 @@ final class DocumentController: NSObject, NSMenuDelegate {
     }
 
     /// Reads the tab's file again (reload, revert, reopen with an encoding) and installs it. The
-    /// text is only replaced once the new text is decoded; a failure leaves it untouched.
-    private func reread(_ tab: Tab, encoding: String.Encoding?, silent: Bool,
+    /// text is only replaced once the new text is decoded; a failure leaves it untouched. A reload or
+    /// revert is one undo step; only reopening with an encoding (`resetUndo`) clears the history.
+    private func reread(_ tab: Tab, encoding: String.Encoding?, silent: Bool, resetUndo: Bool = false,
                         onSuccess: (@MainActor () -> Void)? = nil) {
         guard let url = tab.fileURL, !tab.isLoading, !tab.isSaving else { return }
         let selection = tab.view?.text.selectedRange() ?? tab.savedSelection
@@ -294,7 +345,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
             tab.isLoading = false
             switch result {
             case let .success(loaded):
-                self.install(loaded, in: tab, selection: selection)
+                self.install(loaded, in: tab, selection: selection, undoable: !resetUndo)
                 onSuccess?()
             case let .failure(error):
                 self.wc.tabDidChangeDocument(tab)
@@ -305,8 +356,10 @@ final class DocumentController: NSObject, NSMenuDelegate {
                 case .tooLarge, .notFound, .fileMissing: reason = "The file can’t be read."
                 }
                 if silent {
-                    // Don't retry the same change on every activation; the text stays as it is.
-                    tab.diskStamp = FileIO.stamp(of: url)
+                    // The known stamp stays the old one, so a later save still asks before
+                    // overwriting this change; the banner offers Reload (which explains a new
+                    // failure) and Keep Mine.
+                    self.setBanner(.changed, on: tab)
                     self.wc.statusBar.showMessage("“\(tab.title)” changed on disk but couldn’t be reloaded: \(reason)")
                 } else {
                     self.alert("“\(tab.title)” couldn’t be read.", info: reason + " Your text is unchanged.")
@@ -318,7 +371,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
     func revert(_ tab: Tab) {
         guard tab.fileURL != nil else { return }
         guard tab.isDirty else { return reread(tab, encoding: tab.forcedEncoding, silent: false) }
-        alert("Revert “\(tab.title)” to the saved version?", info: "Your unsaved changes will be lost.",
+        alert("Revert “\(tab.title)” to the saved version?", info: "Your unsaved changes will be replaced. You can undo this.",
               buttons: ["Revert", "Cancel"]) { [weak self, weak tab] choice in
             guard let self, let tab, choice == 0, self.isOpen(tab) else { return }
             self.reread(tab, encoding: tab.forcedEncoding, silent: false)
@@ -331,7 +384,9 @@ final class DocumentController: NSObject, NSMenuDelegate {
         guard tab.fileURL != nil else { return }
         let go: @MainActor () -> Void = { [weak self, weak tab] in
             guard let self, let tab, self.isOpen(tab) else { return }
-            self.reread(tab, encoding: encoding, silent: false) { [weak tab] in tab?.forcedEncoding = encoding }
+            self.reread(tab, encoding: encoding, silent: false, resetUndo: true) { [weak tab] in
+                tab?.forcedEncoding = encoding
+            }
         }
         guard EncodingChange.reopenNeedsConfirmation(isDirty: tab.isDirty) else { return go() }
         alert("Reopen “\(tab.title)” as \(EncodingCatalog.info(for: encoding).name)?",
@@ -395,15 +450,25 @@ final class DocumentController: NSObject, NSMenuDelegate {
     }
 
     /// Snapshots the text, then encodes and writes it on a background queue. Edits made while the
-    /// write runs keep the tab dirty.
+    /// write runs keep the tab dirty. If the file changed on disk since it was loaded, saved or
+    /// "kept" (`SaveConflict`), asks first, unless `overwrite`.
     @discardableResult
-    private func write(_ tab: Tab, to url: URL, createIfMissing: Bool, completion: (@MainActor (Bool) -> Void)?) -> Bool {
+    private func write(_ tab: Tab, to url: URL, createIfMissing: Bool, overwrite: Bool = false,
+                       completion: (@MainActor (Bool) -> Void)?) -> Bool {
         guard !tab.isLoading, !tab.isSaving else {
             wc.statusBar.showMessage(tab.isSaving ? "“\(tab.title)” is still being saved." : "“\(tab.title)” is still loading.")
             completion?(false)
             return false
         }
+        if !overwrite, SaveConflict.exists(known: tab.diskStamp, current: FileIO.stamp(of: url),
+                                           createIfMissing: createIfMissing) {
+            askOverwrite(tab, url: url, completion: completion)
+            return true
+        }
         tab.isSaving = true
+        // Close the open typing group first: keystrokes during the write must start a new undo group
+        // (a new change count), or they'd coalesce into the saved one and be marked clean unsaved.
+        tab.view?.text.breakUndoCoalescing()
         let text = tab.storage.string   // a copy: typing may continue during the write
         let snapshot = tab.dirtyTracker.snapshotForSave()
         let encoding = tab.encoding, hasBOM = tab.hasBOM, lineEnding = tab.lineEnding
@@ -424,6 +489,26 @@ final class DocumentController: NSObject, NSMenuDelegate {
             }
         }
         return true
+    }
+
+    /// The file changed on disk since Texy last read or wrote it: Overwrite, Reload (one undo step,
+    /// so the unsaved text isn't lost) or Cancel. Shows the tab first, so Save All asks per tab.
+    private func askOverwrite(_ tab: Tab, url: URL, completion: (@MainActor (Bool) -> Void)?) {
+        if tab !== wc.tabs.active { wc.tabs.activate(tab) }
+        alert(SaveConflict.message(fileName: url.lastPathComponent),
+              info: "Overwrite it with your version, or reload it from disk? Reloading can be undone.",
+              buttons: ["Overwrite", "Reload", "Cancel"]) { [weak self, weak tab] choice in
+            guard let self, let tab, self.isOpen(tab) else { completion?(false); return }
+            switch choice {
+            case 0:
+                self.write(tab, to: url, createIfMissing: false, overwrite: true, completion: completion)
+            case 1:
+                self.reread(tab, encoding: tab.forcedEncoding, silent: false)
+                completion?(false)
+            default:
+                completion?(false)
+            }
+        }
     }
 
     private func finishWrite(_ tab: Tab, url: URL, result: Result<FileStamp, Error>, snapshot: Int,
@@ -478,7 +563,7 @@ final class DocumentController: NSObject, NSMenuDelegate {
     /// Changes the encoding the next save uses, after checking every character can be represented;
     /// if one can't, says which (character, line, column) and changes nothing.
     func setSaveEncoding(_ tab: Tab, _ encoding: String.Encoding, utf8BOM: Bool = false) {
-        let bom = EncodingChange.bom(for: encoding, utf8BOM: utf8BOM)
+        let bom = EncodingChange.bom(for: encoding, utf8BOM: utf8BOM, current: tab.encoding, currentBOM: tab.hasBOM)
         guard !tab.isLoading, encoding != tab.encoding || bom != tab.hasBOM else { return }
         let text = tab.storage.string
         DispatchQueue.global(qos: .userInitiated).async {
@@ -567,7 +652,12 @@ final class DocumentController: NSObject, NSMenuDelegate {
         menu.addItem(.sectionHeader(title: "Save with Encoding"))
         for info in EncodingCatalog.common {
             let isCurrent = tab.encoding == info.encoding
-            menu.addItem(MenuAction.item(info.name, checked: isCurrent && !(info.encoding == .utf8 && tab.hasBOM),
+            // UTF-16/32 keep the document's BOM state; the checked item says which it is.
+            var title = info.name
+            if isCurrent, info.encoding != .utf8, EncodingChange.bom(for: info.encoding, utf8BOM: false) {
+                title += tab.hasBOM ? " with BOM" : " without BOM"
+            }
+            menu.addItem(MenuAction.item(title, checked: isCurrent && !(info.encoding == .utf8 && tab.hasBOM),
                                          enabled: canConvert) { [weak self, weak tab] in
                 if let tab { self?.setSaveEncoding(tab, info.encoding) }
             })
@@ -712,7 +802,8 @@ final class DocumentController: NSObject, NSMenuDelegate {
         case .none:
             if tab.banner == .missing { setBanner(nil, on: tab) }   // back, unchanged (e.g. moved back)
         case .reload:
-            reread(tab, encoding: tab.forcedEncoding, silent: true)
+            // A banner means this change already failed to reload: leave it to the user.
+            if tab.banner != .changed { reread(tab, encoding: tab.forcedEncoding, silent: true) }
         case .askChanged:
             if tab.banner != .changed { setBanner(.changed, on: tab) }
         case .missing:

@@ -33,7 +33,7 @@ enum EditorFactory {
                                                      height: CGFloat.greatestFiniteMagnitude))
         layoutManager.addTextContainer(container)
 
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let scroll = EditorScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         scroll.hasVerticalScroller = true
         scroll.borderType = .noBorder
         scroll.autoresizingMask = [.width, .height]

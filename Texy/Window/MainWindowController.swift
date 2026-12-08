@@ -457,7 +457,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             editor.text.setSelectedRange(tab.savedSelection)
         }
         if tab.savedScrollY > 0 {
-            editor.scroll.contentView.scroll(to: NSPoint(x: 0, y: tab.savedScrollY))
+            // x stays where showing the gutter put it (the text's left edge beside the gutter): 0
+            // would be under the gutter.
+            let clip = editor.scroll.contentView
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: tab.savedScrollY))
         }
 
         let center = NotificationCenter.default

@@ -1,0 +1,343 @@
+#if TEXY_PERF
+import AppKit
+import QuartzCore
+import TexyCore
+
+/// Performance scenarios for docs/perf.md, compiled only into the build made by
+/// `scripts/measure-perf.sh` (`TEXY_PERF` compilation condition); never part of a shipping build.
+///
+/// `TEXY_PERF` (environment) picks the scenario; each prints `perf <key>=<value>` lines and exits:
+/// - `restore`: the session in `TEXY_SUPPORT_DIR` restores; first frame and the time until the
+///   previously active tab is in front with its text drawn (both from process start).
+/// - `open:<path>`: opens the file after the first frame; time from the open call until its text is
+///   drawn, then RSS after the text has settled.
+/// - `type:<path>:<count>`: opens the file, puts the caret at its end and sends `count` key-down
+///   events (one every 50 ms, through `NSApp.sendEvent`, so the whole key path runs). `key_*`: per
+///   keystroke, from sending it to the end of that run-loop pass, after Core Animation committed the
+///   frame showing it (event handling, deferred blocks such as the status bar, layout and drawing).
+///   `key_cpu_*`: the main thread's CPU time over the same span, which machine load doesn't inflate.
+/// - `scroll:<path>`: opens the file, then scrolls from top to bottom in 600 display frames (a
+///   scroller drag, the worst case for TextKit 1's non-contiguous layout), then 300 frames of 40 pt
+///   steps (trackpad-like) from the middle; per frame, the scroll, layout and display time.
+/// - `snapshot:<path>:<png>`: opens the file and writes the window's content to a PNG.
+/// - `hscroll:<path>`: opens the file and scrolls right in 120 steps of 400 pt (long-line check).
+/// - `refuse:<path>`: opens the file and reports whether a tab was added (it must not be).
+/// - `idle:<seconds>:<png>`: launches (restoring the session in `TEXY_SUPPORT_DIR`), waits, then
+///   reports whether the launch page is still in front and writes the window's content to a PNG.
+/// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
+/// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
+@MainActor
+enum PerfHarness {
+    private static var wc: MainWindowController!
+    private static var documents: DocumentController!
+
+    static func start(windowController: MainWindowController, documents: DocumentController) {
+        guard let spec = ProcessInfo.processInfo.environment["TEXY_PERF"], !spec.isEmpty else { return }
+        wc = windowController
+        self.documents = documents
+        report("first_frame_ms", ms(since: StartupMetrics.processStartTime()))
+        // TEXY_PERF_DELAY seconds before the scenario starts, so Instruments can attach first.
+        let delay = Double(ProcessInfo.processInfo.environment["TEXY_PERF_DELAY"] ?? "") ?? 0
+        guard delay <= 0 else {
+            report("pid", Double(getpid()))
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated { run(spec) }
+            }
+            return
+        }
+        run(spec)
+    }
+
+    private static func run(_ spec: String) {
+        let parts = spec.split(separator: ":", maxSplits: 2).map(String.init)
+        switch parts[0] {
+        case "restore": restore()
+        case "open": open(parts[1]) { _ in finish() }
+        case "type": open(parts[1]) { tab in type(in: tab, count: Int(parts[safe: 2] ?? "") ?? 200) }
+        case "scroll": open(parts[1]) { tab in scroll(tab) }
+        case "refuse": refuse(parts[1])
+        case "idle": idle(seconds: Double(parts[1]) ?? 5, png: parts[safe: 2])
+        case "hscroll": open(parts[1]) { tab in hscroll(tab) }
+        case "snapshot": open(parts[1]) { _ in snapshot(to: parts[2]) }
+        default: fatalError("unknown TEXY_PERF scenario \(spec)")
+        }
+    }
+
+    // MARK: Scenarios
+
+    private static func restore() {
+        let page = wc.tabs.active
+        whenFrame({ () -> Bool in
+            guard let tab = wc.tabs.active, tab !== page else { return false }
+            return textShown(tab)
+        }) {
+            report("time_to_text_ms", ms(since: StartupMetrics.processStartTime()))
+            report("tabs", Double(wc.tabs.tabs.count))
+            reportMemory()
+            // exit(0) a moment after the switch is a force-quit to the restore-loop marker: clear it,
+            // or the next run in the same folder would keep the launch page in front.
+            SessionStore(root: AppDelegate.supportDirectory).clearRestoreMarker()
+            finish()
+        }
+    }
+
+    private static func idle(seconds: Double, png: String?) {
+        let page = wc.tabs.active
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            MainActor.assumeIsolated {
+                report("launch_page_in_front", wc.tabs.active === page ? 1 : 0)
+                report("tabs", Double(wc.tabs.tabs.count))
+                report("active_text_hidden", Double(wc.tabs.active?.rightToLeftLineLength ?? 0))
+                if let png { snapshot(to: png) } else { finish() }
+            }
+        }
+    }
+
+    private static func open(_ path: String, then: @escaping @MainActor (Tab) -> Void) {
+        let url = URL(fileURLWithPath: path)
+        let t0 = CACurrentMediaTime()
+        documents.open(urls: [url])
+        whenFrame({ () -> Bool in
+            guard let tab = wc.tabs.active, tab.fileURL?.standardizedFileURL == url.standardizedFileURL else { return false }
+            return textShown(tab)
+        }) {
+            let tab = wc.tabs.active!
+            report("open_ms", (CACurrentMediaTime() - t0) * 1000)
+            report("length_utf16", Double(tab.storage.length))
+            report("wrap_forced_off", tab.forceNoWrap ? 1 : 0)
+            report("has_horizontal_scroller", tab.view?.scroll.hasHorizontalScroller == true ? 1 : 0)
+            report("rtl_line_hidden", Double(tab.rightToLeftLineLength ?? 0))
+            // Let background layout and the session's work settle, then read memory.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated {
+                    reportMemory()
+                    then(tab)
+                }
+            }
+        }
+    }
+
+    private static func refuse(_ path: String) {
+        let before = wc.tabs.tabs.count
+        documents.open(urls: [URL(fileURLWithPath: path)])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            MainActor.assumeIsolated {
+                report("tab_added", wc.tabs.tabs.count > before ? 1 : 0)
+                report("alert_shown", wc.window?.attachedSheet != nil || NSApp.modalWindow != nil ? 1 : 0)
+                finish()
+            }
+        }
+    }
+
+    /// Long line, wrap off: 120 frames scrolling right by 400 pt each (the view widens as the visible
+    /// part of the line is laid out), then reports the frame times and how far it got.
+    private static func hscroll(_ tab: Tab) {
+        guard let view = tab.view else { return finish() }
+        let clip = view.scroll.contentView
+        var samples: [Double] = []
+        for _ in 0..<120 {
+            let t0 = CACurrentMediaTime()
+            let x = min(clip.bounds.origin.x + 400, view.text.frame.width - clip.bounds.width)
+            clip.scroll(to: NSPoint(x: x, y: clip.bounds.origin.y))
+            view.scroll.reflectScrolledClipView(clip)
+            view.scroll.window?.displayIfNeeded()
+            CATransaction.flush()
+            samples.append((CACurrentMediaTime() - t0) * 1000)
+        }
+        summarize("hscroll_frame", samples)
+        report("hscroll_x_pt", clip.bounds.origin.x)
+        report("text_width_pt", view.text.frame.width)
+        if let png = ProcessInfo.processInfo.environment["TEXY_PERF_SNAPSHOT"] { return snapshot(to: png) }
+        finish()
+    }
+
+    /// Writes the window's content (gutter, text, status bar) to a PNG, for checking drawing by eye.
+    private static func snapshot(to path: String) {
+        guard let view = wc.window?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            return finish()
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        finish()
+    }
+
+    private static func type(in tab: Tab, count: Int) {
+        guard let view = tab.view, let window = wc.window else { return finish() }
+        // TEXY_PERF_CARET=mid types at the end of the middle line instead of at the end of the text.
+        var end = tab.storage.length
+        if ProcessInfo.processInfo.environment["TEXY_PERF_CARET"] == "mid" {
+            let s = tab.storage.mutableString
+            end = s.lineRange(for: NSRange(location: end / 2, length: 0)).upperBound - 1
+        }
+        view.text.setSelectedRange(NSRange(location: end, length: 0))
+        view.text.scrollRangeToVisible(NSRange(location: end, length: 0))
+        var samples: [Double] = []
+        var cpu: [Double] = []
+        var sent = 0
+        func next() {
+            guard sent < count else {
+                summarize("key", samples)
+                summarize("key_cpu", cpu)
+                report("length_after", Double(tab.storage.length))
+                if let png = ProcessInfo.processInfo.environment["TEXY_PERF_SNAPSHOT"] { return snapshot(to: png) }
+                return finish()
+            }
+            sent += 1
+            let chars = sent % 20 == 0 ? "\r" : String(UnicodeScalar(UInt8(97 + sent % 26)))
+            let code: UInt16 = chars == "\r" ? 36 : 0
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil,
+                                         characters: chars, charactersIgnoringModifiers: chars,
+                                         isARepeat: false, keyCode: code)!
+            let t0 = CACurrentMediaTime()
+            let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            NSApp.sendEvent(event)
+            whenFrame({ true }) {
+                samples.append((CACurrentMediaTime() - t0) * 1000)
+                cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1_000_000)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { next() } }
+            }
+        }
+        // A moment for the jump to the end to lay out, so the first sample is a keystroke, not the jump.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { next() } }
+    }
+
+    private static func scroll(_ tab: Tab) {
+        guard let view = tab.view else { return finish() }
+        let clip = view.scroll.contentView
+        var drag: [Double] = []
+        var steps: [Double] = []
+        var stepWork: [Double] = [], stepCPU: [Double] = [], stepLate: [Double] = []
+        var stepFlush: [Double] = [], stepGapCPU: [Double] = [], stepSwitches: [Double] = []
+        var lastCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let dragFrames = 600, stepFrames = 300
+        var frame = 0
+        var last = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let height = view.text.frame.height - clip.bounds.height
+                let y: CGFloat
+                if frame < dragFrames {
+                    y = height * CGFloat(frame + 1) / CGFloat(dragFrames)
+                } else if frame < dragFrames + stepFrames {
+                    y = height / 2 + CGFloat(frame - dragFrames) * 40
+                } else {
+                    scrollTimer?.invalidate()
+                    summarize("drag_frame", drag)
+                    summarize("step_frame", steps)
+                    // The step frames split: wall time of the work, CPU time of the work, and how late
+                    // the timer fired (load or a busy main thread).
+                    summarize("step_work", stepWork)
+                    summarize("step_cpu", stepCPU)
+                    summarize("step_late", stepLate)
+                    // Where a slow step went: waiting in CATransaction.flush, main-thread CPU between
+                    // frames (work that could delay the timer), involuntary context switches (load).
+                    summarize("step_flush", stepFlush)
+                    summarize("step_gap_cpu", stepGapCPU)
+                    summarize("step_preempted", stepSwitches)
+                    report("final_height_pt", view.text.frame.height)
+                    return finish()
+                }
+                let t0 = CACurrentMediaTime()
+                let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                var usage0 = rusage(); getrusage(RUSAGE_SELF, &usage0)
+                clip.scroll(to: NSPoint(x: 0, y: y))
+                view.scroll.reflectScrolledClipView(clip)
+                view.scroll.window?.displayIfNeeded()
+                let tf = CACurrentMediaTime()
+                CATransaction.flush()
+                let t1 = CACurrentMediaTime()
+                var usage1 = rusage(); getrusage(RUSAGE_SELF, &usage1)
+                let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1e6
+                // Work time of this frame; a frame that also started late (main thread busy) counts the delay.
+                let late = max(0, (t0 - last) * 1000 - 1000.0 / 60 - 2)
+                let sample = (t1 - t0) * 1000 + late
+                if frame < dragFrames {
+                    drag.append(sample)
+                } else {
+                    steps.append(sample)
+                    stepWork.append((t1 - t0) * 1000)
+                    stepCPU.append(cpu)
+                    stepLate.append(late)
+                    stepFlush.append((t1 - tf) * 1000)
+                    stepGapCPU.append(Double(c0 - lastCPU) / 1e6)
+                    stepSwitches.append(Double(usage1.ru_nivcsw - usage0.ru_nivcsw))
+                }
+                last = t0
+                lastCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                frame += 1
+            }
+        }
+        scrollTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private static var scrollTimer: Timer?
+
+    // MARK: Helpers
+
+    /// The tab is in front, loaded, and its editor is in the window with text in it.
+    /// The text is drawn, or (a right-to-left line too long to lay out) the notice is up in its place.
+    private static func textShown(_ tab: Tab) -> Bool {
+        if !tab.isLoading, tab.isLoaded, tab.rightToLeftLineLength != nil { return true }
+        guard !tab.isLoading, tab.isLoaded, let view = tab.view, view.scroll.window != nil else { return false }
+        return tab.storage.length > 0
+    }
+
+    /// Calls `body` once, at the end of the first run-loop pass where `condition` holds, after Core
+    /// Animation's commit (and an explicit display + flush, in case nothing was drawn yet).
+    private static func whenFrame(_ condition: @escaping @MainActor () -> Bool, _ body: @escaping @MainActor () -> Void) {
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true,
+                                                          2_000_001) { obs, _ in
+            MainActor.assumeIsolated {
+                guard condition() else { return }
+                CFRunLoopObserverInvalidate(obs)
+                wc.window?.displayIfNeeded()
+                CATransaction.flush()
+                body()
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    private static func summarize(_ name: String, _ samples: [Double]) {
+        let sorted = samples.sorted()
+        guard !sorted.isEmpty else { return }
+        func pct(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))] }
+        report("\(name)_count", Double(sorted.count))
+        report("\(name)_median_ms", pct(0.5))
+        report("\(name)_p95_ms", pct(0.95))
+        report("\(name)_p99_ms", pct(0.99))
+        report("\(name)_max_ms", sorted.last!)
+        report("\(name)_over_16ms", Double(sorted.filter { $0 > 16.7 }.count))
+    }
+
+    private static func reportMemory() {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return }
+        report("rss_mb", Double(info.resident_size) / 1_048_576)
+        report("footprint_mb", Double(info.phys_footprint) / 1_048_576)
+    }
+
+    private static func ms(since date: Date) -> Double { Date().timeIntervalSince(date) * 1000 }
+
+    private static func report(_ key: String, _ value: Double) {
+        print("perf \(key)=\(String(format: "%.1f", value))")
+        fflush(stdout)
+    }
+
+    private static func finish() { exit(0) }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+#endif

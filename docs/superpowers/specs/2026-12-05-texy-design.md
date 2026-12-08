@@ -76,8 +76,8 @@ What sets it apart is a built-in **agent bar**. The user types an instruction in
 
 Order of work on launch:
 
-1. Create the window and its first frame **before** reading anything except `session.json`.
-2. Load only the **active tab's** buffer synchronously. Other tabs load lazily on first activation, or in the background after first frame.
+1. Create the window and its first frame **before** reading anything except `session.json` and `settings.json` (small; needed so the first frame has the right font, theme and reopen setting). The first frame shows an **empty, focused editor page**, so the user can start typing immediately; the tab strip can already show the restored tabs' titles (from `session.json`), but **no buffer text is read before the first frame**, not even the active tab's. *(User requirement, 2026-12-08.)*
+2. After the first frame, restored tabs load in the background, the previously active tab first. When it is ready: if the user has not touched the empty page yet (no keystroke, click or paste), Texy switches to it and drops the empty page; if they have, the empty page stays active and the restored tabs simply fill in. An empty, never-edited page is never saved into the session. Other tabs load lazily on first activation, or in that background pass. *(My call on the switch rule.)*
 3. Read settings and keybindings: small JSON files, parsed on the main thread is fine; if the files are missing, use built-in defaults.
 4. Never touch the Keychain, the network, or the font panel during launch.
 
@@ -155,7 +155,7 @@ A proper **Settings window** (Texy → Settings…, ⌘,) manages everything. Th
 
 Panes:
 
-- **General:** reopen session on launch (on by default), default encoding and line ending for new files, fallback encoding.
+- **General:** reopen session on launch (on by default; when off, clean file tabs are not reopened, but unsaved and untitled tabs are always restored, since unsaved text is never dropped silently), default encoding and line ending for new files, fallback encoding.
 - **Editor:** font and size (font panel), tab size, spaces vs tabs, word wrap, line numbers.
 - **Themes:** System / Light / Dark, plus a small set of built-in color themes (background, text, selection, caret, line-number colors) with a live preview. Themes are JSON files in `~/Library/Application Support/Texy/themes/` so users can add their own. Switching theme applies immediately to all tabs.
 - **Key Bindings:** a searchable table of every command (title, current shortcut, default). Click a row and press keys to record a new shortcut; conflicts are flagged and you can reassign or cancel. "Reset to default" per row and for all. Writes `keybindings.json` (only the differences from defaults).

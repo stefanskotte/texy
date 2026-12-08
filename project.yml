@@ -1,0 +1,119 @@
+name: Texy
+options:
+  bundleIdPrefix: dk.enhance-it
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    # Sparkle compares CFBundleVersion to decide what's newer: keep it equal to the version.
+    CURRENT_PROJECT_VERSION: $(MARKETING_VERSION)
+    # Debug is ad-hoc signed; Release is signed with the team's Developer ID.
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: 3WT5WSV6B5
+    ENABLE_HARDENED_RUNTIME: YES
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Debug:
+      CODE_SIGN_IDENTITY: "-"
+    Release:
+      CODE_SIGN_IDENTITY: "Developer ID Application: Stefan Skotte (3WT5WSV6B5)"
+      OTHER_CODE_SIGN_FLAGS: "--timestamp"
+      CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.0
+
+targets:
+  TexyCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: TexyCore
+    settings:
+      base:
+        PRODUCT_NAME: TexyCore
+        PRODUCT_MODULE_NAME: TexyCore
+
+  Texy:
+    type: application
+    platform: macOS
+    sources:
+      - path: Texy
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dk.enhance-it.texy
+        PRODUCT_NAME: Texy
+        CODE_SIGN_ENTITLEMENTS: Texy/Texy.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Texy/Texy-Release.entitlements
+    info:
+      path: Texy/Info.plist
+      properties:
+        CFBundleDisplayName: Texy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        LSMinimumSystemVersion: "14.0"
+        NSPrincipalClass: NSApplication
+        NSHumanReadableCopyright: ""
+        # In-app updates (Sparkle, started a few seconds after launch): the feed is appcast.xml on
+        # main; updates must be signed with the EdDSA key whose public half is below (private half:
+        # login Keychain, account "texy").
+        SUFeedURL: https://raw.githubusercontent.com/stefanskotte/texy/main/appcast.xml
+        SUPublicEDKey: M+0bOvGUPBNZcgPAhKCfDDLmcDg9n/8k0HHpfBa2eHI=
+        # Check daily without Sparkle's "Check for updates automatically?" prompt (spec 9: nothing
+        # shows at launch except an available update). Settings → Updates turns it off.
+        SUEnableAutomaticChecks: true
+        # An editor for text of any kind; Alternate so Texy never takes over a type's default app.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Text
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.plain-text
+              - public.source-code
+              - public.comma-separated-values-text
+              - public.json
+              - public.xml
+              - public.log
+              - public.data
+    dependencies:
+      - target: TexyCore
+      - package: Sparkle
+
+  TexyCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/TexyCoreTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dk.enhance-it.texy.coretests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+    dependencies:
+      - target: TexyCore
+
+schemes:
+  Texy:
+    build:
+      targets:
+        Texy: all
+        TexyCore: all
+    test:
+      targets:
+        - TexyCoreTests
+    run:
+      config: Debug
+    archive:
+      config: Release

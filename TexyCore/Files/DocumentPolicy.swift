@@ -1,0 +1,187 @@
+import Foundation
+
+// Decision logic for the app's open/save/reload flows, kept here so it can be tested without AppKit.
+
+// MARK: Save failures
+
+/// What the user is told, and offered, when a save fails. In every case the tab stays dirty and its
+/// text is untouched.
+public enum SaveFailure: Equatable, Sendable {
+    /// The text has a character the encoding can't represent: change the encoding or the text.
+    case unrepresentable(message: String)
+    /// The file was deleted or moved since it was opened: save it again (re-create it) or Save As.
+    case fileMissing(message: String)
+    /// The write failed (read-only file or folder, deleted folder, disk full…): Save As.
+    case writeFailed(message: String)
+
+    public static func classify(_ error: Error, fileName: String) -> SaveFailure {
+        if let codec = error as? CodecError {
+            return .unrepresentable(message: EncodingChange.message(for: codec))
+        }
+        switch error as? FileIOError {
+        case .fileMissing?, .notFound?:
+            return .fileMissing(message: "The file “\(fileName)” no longer exists. Save it again?")
+        case let .writeFailed(reason)?:
+            return .writeFailed(message: "“\(fileName)” couldn’t be saved: \(reason).")
+        default:
+            return .writeFailed(message: "“\(fileName)” couldn’t be saved: \(error.localizedDescription)")
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case let .unrepresentable(m), let .fileMissing(m), let .writeFailed(m): return m
+        }
+    }
+
+    /// Offer "Save As…" (a different place or name).
+    public var offersSaveAs: Bool {
+        if case .unrepresentable = self { return false }
+        return true
+    }
+
+    /// Offer "Save" again, re-creating the missing file at its old path.
+    public var offersSaveAgain: Bool {
+        if case .fileMissing = self { return true }
+        return false
+    }
+}
+
+// MARK: External changes
+
+public enum ExternalChangeAction: Equatable, Sendable {
+    case none
+    /// Clean tab, file changed: reload silently, keeping the selection (clamped).
+    case reload
+    /// Dirty tab, file changed: ask with a non-modal banner (Reload / Keep Mine).
+    case askChanged
+    /// The file is gone (deleted or moved).
+    case missing
+}
+
+public enum ExternalChange {
+    /// `known` is the stamp of the last load, save or "Keep Mine"; `current` is the file's stamp now
+    /// (nil when it no longer exists).
+    public static func decide(known: FileStamp?, current: FileStamp?, isDirty: Bool) -> ExternalChangeAction {
+        guard let current else { return .missing }
+        if current == known { return .none }
+        return isDirty ? .askChanged : .reload
+    }
+}
+
+// MARK: Encoding switches
+
+public enum EncodingChange {
+    /// "Reopen with encoding" discards unsaved changes, so a dirty tab asks first.
+    public static func reopenNeedsConfirmation(isDirty: Bool) -> Bool { isDirty }
+
+    /// The first character of `text` that `encoding` can't represent, or nil if all can.
+    /// Encodes the whole text: call off the main thread for large documents.
+    public static func unrepresentable(in text: String, for encoding: String.Encoding) -> CodecError? {
+        do {
+            _ = try TextCodec.encode(text, encoding: encoding, hasBOM: false, lineEnding: .lf)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    /// The BOM a converted document is saved with: UTF-16/32 always (so other tools can detect
+    /// them), UTF-8 only when "UTF-8 with BOM" was chosen, other encodings never.
+    public static func bom(for encoding: String.Encoding, utf8BOM: Bool) -> Bool {
+        switch encoding {
+        case .utf8: return utf8BOM
+        case .utf16, .utf16LittleEndian, .utf16BigEndian, .utf32, .utf32LittleEndian, .utf32BigEndian: return true
+        default: return false
+        }
+    }
+
+    public static func message(for error: CodecError) -> String {
+        switch error {
+        case let .unrepresentable(character, line, column, encoding):
+            let name = EncodingCatalog.info(for: encoding).name
+            return "Can't save as \(name): '\(character)' on line \(line), column \(column) can't be represented. "
+                + "Choose another encoding or remove the character."
+        case let .undecodable(encoding):
+            return "The text can't be converted to \(EncodingCatalog.info(for: encoding).name)."
+        }
+    }
+}
+
+// MARK: Save text
+
+public enum SaveText {
+    /// The text to hand to `FileIO.save`. A document with one line-ending style holds LF in memory
+    /// and the encoder turns each LF into that style; line breaks of another style (pasted text)
+    /// are normalized to LF first, so a CRLF document never saves CR CR LF. A mixed document is
+    /// returned unchanged: it is saved byte-exact.
+    public static func prepare(_ text: String, lineEnding: LineEnding) -> String {
+        guard lineEnding != .mixed, text.utf8.contains(0x0D) else { return text }
+        return LineEnding.convert(text, to: .lf)
+    }
+}
+
+// MARK: Opening
+
+public enum OpenPlan: Equatable, Sendable {
+    case folder
+    case notFound
+    case tooLarge(bytes: Int64)
+    /// Read the file; `async` for files at or over `FileIO.asyncThresholdBytes`.
+    case load(async: Bool)
+
+    /// Classifies `url` (symlinks followed) without reading it.
+    public static func classify(_ url: URL) -> OpenPlan {
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory) else { return .notFound }
+        if isDirectory.boolValue { return .folder }
+        guard let stamp = FileIO.stamp(of: resolved) else { return .load(async: false) }   // load reports the error
+        if stamp.size > FileIO.maxOpenBytes { return .tooLarge(bytes: stamp.size) }
+        return .load(async: stamp.size >= FileIO.asyncThresholdBytes)
+    }
+
+    public static func tooLargeMessage(name: String, bytes: Int64) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)   // same units as the limit
+        let limit = ByteCountFormatter.string(fromByteCount: FileIO.maxOpenBytes, countStyle: .binary)
+        return "“\(name)” is too large to open (\(size)). Texy opens files up to \(limit)."
+    }
+}
+
+// MARK: Long lines
+
+public enum LongLines {
+    /// Lines longer than this (UTF-16 units) turn word wrap off for the tab (TextKit 1's weak spot).
+    public static let limit = 10_000
+
+    /// Length of the longest line, line terminators excluded. O(lines).
+    public static func longest(in text: NSString, index: LineIndex) -> Int {
+        let starts = index.lineStarts
+        let length = text.length
+        var longest = 0
+        for i in starts.indices {
+            let start = starts[i]
+            var end = i + 1 < starts.count ? starts[i + 1] : length
+            // Only lines whose span could beat the current maximum need their terminator checked.
+            guard end - start > longest else { continue }
+            if end > start, text.character(at: end - 1) == 0x0A { end -= 1 }
+            if end > start, text.character(at: end - 1) == 0x0D { end -= 1 }
+            longest = max(longest, end - start)
+        }
+        return longest
+    }
+
+    public static func exceedsLimit(_ text: NSString, index: LineIndex) -> Bool {
+        longest(in: text, index: index) > limit
+    }
+}
+
+// MARK: Selection
+
+public enum SelectionClamp {
+    /// `range` limited to a text of `length` UTF-16 units.
+    public static func clamp(_ range: NSRange, length: Int) -> NSRange {
+        let location = min(max(range.location, 0), length)
+        return NSRange(location: location, length: min(max(range.length, 0), length - location))
+    }
+}

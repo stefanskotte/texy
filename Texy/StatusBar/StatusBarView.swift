@@ -55,6 +55,9 @@ final class StatusBarView: NSView {
 
     func setEncoding(_ info: EncodingInfo) { set(\.encoding, info.name) }
 
+    /// A display name, e.g. `EncodingCatalog.shortName(for:hasBOM:)`.
+    func setEncoding(name: String) { set(\.encoding, name) }
+
     func setLineEnding(_ ending: LineEnding) { set(\.lineEnding, StatusFormat.lineEnding(ending)) }
 
     func setSize(characters: Int) { set(\.size, StatusFormat.size(characters: characters)) }

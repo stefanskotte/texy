@@ -59,6 +59,19 @@ targets:
         LSMinimumSystemVersion: "14.0"
         NSPrincipalClass: NSApplication
         NSHumanReadableCopyright: ""
+        # An editor for text of any kind; Alternate so Texy never takes over a type's default app.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Text
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.plain-text
+              - public.source-code
+              - public.comma-separated-values-text
+              - public.json
+              - public.xml
+              - public.log
+              - public.data
     dependencies:
       - target: TexyCore
 

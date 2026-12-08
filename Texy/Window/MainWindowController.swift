@@ -27,6 +27,19 @@ private final class MainContentView: NSView {
 
     override var isFlipped: Bool { true }
 
+    // File drops anywhere in the window that no subview takes (status bar, banner, empty space).
+    var onOpenFiles: (([URL]) -> Void)?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        FileDrop.urls(in: sender) != nil && onOpenFiles != nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = FileDrop.urls(in: sender), let onOpenFiles else { return false }
+        onOpenFiles(urls)
+        return true
+    }
+
     override func resizeSubviews(withOldSize oldSize: NSSize) { layoutSlots() }
     override func layout() {
         super.layout()
@@ -63,6 +76,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var theme: Theme
     private var shownTab: Tab?
     private var statusUpdatePending = false
+    private var banner: ChangeBanner?
+    private var loadingIndicator: NSProgressIndicator?
+
+    /// Set by `DocumentController`: saving from the close prompt (calls back with success), the tab
+    /// that became visible, the banner a tab shows, and opening dropped files.
+    var saveHandler: ((Tab, @escaping @MainActor (Bool) -> Void) -> Void)?
+    var onTabShown: ((Tab) -> Void)?
+    var bannerProvider: ((Tab) -> ChangeBanner.Content?)?
+    private var openFilesHandler: (([URL]) -> Void)?
 
     var statusBar: StatusBarView { content.statusBar }
     var activeTextView: EditorTextView? { tabs.active?.view?.text }
@@ -95,8 +117,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         content.tabBar.onNewTab = { [weak self] in self?.newTab() }
         tabs.onChange = { [weak self] in self?.tabsDidChange() }
 
-        statusBar.encodingMenuProvider = { [weak self] in self?.encodingMenu() ?? NSMenu() }
-        statusBar.lineEndingMenuProvider = { [weak self] in self?.lineEndingMenu() ?? NSMenu() }
         applyChromeColors()
     }
 
@@ -108,13 +128,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     func newTab(activate: Bool = true) -> Tab {
         let tab = Tab(untitledName: tabs.nextUntitledName())
-        tab.lineEnding = settings.defaultLineEnding
+        tab.lineEnding = settings.defaultLineEnding == .mixed ? .lf : settings.defaultLineEnding
+        if settings.defaultEncoding != "utf-8" {   // the default: no lookup at launch
+            tab.encoding = EncodingCatalog.encoding(settingsName: settings.defaultEncoding) ?? .utf8
+        }
+        addTab(tab, activate: activate)
+        return tab
+    }
+
+    /// Adds a tab created elsewhere (an opened file) with the same wiring as `newTab`.
+    func addTab(_ tab: Tab, activate: Bool) {
         tab.dirtyTracker.onChange = { [weak self, weak tab] _ in
             guard let self, let tab else { return }
             self.tabDirtyDidChange(tab)
         }
         tabs.add(tab, activate: activate)
-        return tab
     }
 
     /// Closes `tab`, asking first when it has unsaved changes. The last tab is replaced by a new
@@ -137,8 +165,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             switch response {
             case .alertFirstButtonReturn:
-                // Saving arrives with DocumentController (Task 12); until then the tab stays open.
-                self.statusBar.showMessage("Saving is not available yet: “\(tab.title)” stays open")
+                // After the sheet is gone: saving may show a save panel or an error sheet.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let save = self.saveHandler else { return }
+                    save(tab) { [weak self] saved in
+                        guard let self, saved else { return }
+                        // Edits made while a background save ran: ask again rather than lose them.
+                        if tab.isDirty { self.requestClose(tab) } else { self.close(tab) }
+                    }
+                }
             case .alertThirdButtonReturn:
                 self.close(tab)
             default:
@@ -147,7 +182,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func close(_ tab: Tab) {
+    /// Closes `tab` without asking (the caller asked, or the tab has nothing to lose).
+    func close(_ tab: Tab) {
         guard tabs.tab(id: tab.id) != nil else { return }   // already closed (e.g. a second prompt)
         let wasLast = tabs.tabs.count == 1
         if shownTab === tab { shownTab = nil }
@@ -186,18 +222,79 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         editor.scroll.frame = content.editorContainer.bounds
         content.editorContainer.addSubview(editor.scroll)
         window.makeFirstResponder(editor.text)
-        window.title = tab.title
         window.isDocumentEdited = tab.isDirty
-        statusBar.setEncoding(EncodingCatalog.info(for: tab.encoding))
+        tabDidChangeDocument(tab)
+        onTabShown?(tab)
+    }
+
+    /// After a tab's file, encoding, line ending, loading state or banner changed: refreshes the
+    /// title, status bar, line-command settings, editability, progress bar and banner.
+    func tabDidChangeDocument(_ tab: Tab) {
+        refreshTabBar()
+        if let view = tab.view {
+            configureLineCommands(view.text, for: tab)
+            if view.text.isEditable == tab.isLoading { view.text.isEditable = !tab.isLoading }
+            if tab.forceNoWrap, view.text.textContainer?.widthTracksTextView == true {
+                EditorFactory.applyWrap(false, to: view)
+            }
+        }
+        guard tab === tabs.active, let window else { return }
+        window.title = tab.title
+        if window.representedURL != tab.fileURL { window.representedURL = tab.fileURL }
+        statusBar.setEncoding(name: EncodingCatalog.shortName(for: tab.encoding, hasBOM: tab.hasBOM))
         statusBar.setLineEnding(tab.lineEnding)
         updateStatus()
+        updateLoadingIndicator(tab)
+        updateBanner(tab)
+    }
+
+    private func updateBanner(_ tab: Tab) {
+        let height: CGFloat
+        if tab.banner != nil, let bannerContent = bannerProvider?(tab) {
+            let view = banner ?? {
+                let view = ChangeBanner(frame: content.bannerSlot.bounds)
+                view.autoresizingMask = [.width, .height]
+                content.bannerSlot.addSubview(view)
+                banner = view
+                return view
+            }()
+            view.show(bannerContent)
+            height = ChangeBanner.height
+        } else {
+            height = 0
+        }
+        if content.bannerHeight != height { content.bannerHeight = height }
+    }
+
+    /// A thin indeterminate bar along the top of the editor while the active tab loads.
+    private func updateLoadingIndicator(_ tab: Tab) {
+        guard tab.isLoading else {
+            loadingIndicator?.stopAnimation(nil)
+            loadingIndicator?.removeFromSuperview()
+            return
+        }
+        let container = content.editorContainer
+        let indicator = loadingIndicator ?? {
+            let bar = NSProgressIndicator()
+            bar.style = .bar
+            bar.isIndeterminate = true
+            bar.controlSize = .small
+            bar.usesThreadedAnimation = true
+            loadingIndicator = bar
+            return bar
+        }()
+        indicator.frame = NSRect(x: 0, y: container.bounds.height - 6, width: container.bounds.width, height: 6)
+        indicator.autoresizingMask = [.width, .minYMargin]
+        container.addSubview(indicator, positioned: .above, relativeTo: nil)
+        indicator.startAnimation(nil)
     }
 
     private func makeEditor(for tab: Tab) -> (scroll: NSScrollView, text: EditorTextView) {
         let editor = EditorFactory.make(storage: tab.storage, settings: settings, theme: theme)
         editor.scroll.autoresizingMask = [.width, .height]
         editor.text.documentUndoManager = tab.undoManager
-        configureLineCommands(editor.text, for: tab)
+        editor.text.onOpenFiles = openFilesHandler
+        if tab.forceNoWrap { EditorFactory.applyWrap(false, to: editor) }
 
         let ruler = LineNumberRulerView(textView: editor.text, lines: tab.lines)
         editor.scroll.verticalRulerView = ruler
@@ -222,10 +319,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return editor
     }
 
+    /// Refreshed on every tab switch and document change (line ending, reload).
     private func configureLineCommands(_ text: EditorTextView, for tab: Tab) {
         text.indentUnit = settings.insertSpaces ? String(repeating: " ", count: max(settings.tabSize, 1)) : "\t"
         text.tabSize = settings.tabSize
-        text.lineBreak = tab.lineEnding == .crlf ? "\r\n" : tab.lineEnding == .cr ? "\r" : "\n"
+        // A document with one line-ending style holds LF in memory (the style is applied on save), so
+        // a CRLF or CR break inserted here would save as CR CR LF or as a stray CR. A mixed document is
+        // byte-exact; LF is as good a choice as any there.
+        text.lineBreak = "\n"
     }
 
     // MARK: Status bar
@@ -256,30 +357,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         statusBar.update(line: line + 1, column: column, selection: selected)
         statusBar.setSize(characters: tab.storage.length)
-    }
-
-    // Status bar menus (conversion is wired in Task 12; these show the current state).
-
-    private func encodingMenu() -> NSMenu {
-        let menu = NSMenu()
-        let current = tabs.active?.encoding ?? .utf8
-        for info in EncodingCatalog.common {
-            let item = NSMenuItem(title: info.name, action: nil, keyEquivalent: "")
-            item.state = info.encoding == current ? .on : .off
-            menu.addItem(item)
-        }
-        return menu
-    }
-
-    private func lineEndingMenu() -> NSMenu {
-        let menu = NSMenu()
-        let current = tabs.active?.lineEnding ?? .lf
-        for ending in [LineEnding.lf, .crlf, .cr] {
-            let item = NSMenuItem(title: StatusFormat.lineEnding(ending), action: nil, keyEquivalent: "")
-            item.state = ending == current ? .on : .off
-            menu.addItem(item)
-        }
-        return menu
     }
 
     // MARK: Theme and view settings
@@ -315,7 +392,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleWordWrap() {
         settings.wordWrap.toggle()
-        for (_, view) in loadedEditors { EditorFactory.applyWrap(settings.wordWrap, to: view) }
+        for (tab, view) in loadedEditors { EditorFactory.applyWrap(settings.wordWrap && !tab.forceNoWrap, to: view) }
     }
 
     func toggleLineNumbers() {
@@ -329,7 +406,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         settings.fontSize = size
         for (tab, view) in loadedEditors {
             EditorFactory.applyTypography(settings: settings, to: view.text)
-            EditorFactory.applyWrap(settings.wordWrap, to: view)   // re-measures the no-wrap width
+            EditorFactory.applyWrap(settings.wordWrap && !tab.forceNoWrap, to: view)   // re-measures the no-wrap width
             tab.ruler?.updateFont()
         }
     }
@@ -337,6 +414,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func fontBigger() { setFontSize(FontSizeStep.bigger(settings.fontSize)) }
     func fontSmaller() { setFontSize(FontSizeStep.smaller(settings.fontSize)) }
     func fontReset() { setFontSize(baseFontSize) }
+
+    // MARK: File drops
+
+    /// Registers the tab bar, the editors and the window content for file drops (after launch).
+    func enableFileDrops(_ handler: @escaping ([URL]) -> Void) {
+        openFilesHandler = handler
+        content.onOpenFiles = handler
+        content.registerForDraggedTypes([.fileURL])
+        content.tabBar.onOpenFiles = handler
+        content.tabBar.registerForDraggedTypes([.fileURL])
+        for (_, view) in loadedEditors { view.text.onOpenFiles = handler }
+    }
 
     // MARK: Go to Line
 

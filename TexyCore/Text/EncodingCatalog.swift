@@ -60,6 +60,32 @@ public enum EncodingCatalog {
         return EncodingInfo(encoding: encoding, name: name, script: script(of: cf, ianaName: ianaName(cf)))
     }
 
+    /// A compact name for the status bar ("Windows-1251", "UTF-16 LE", "Shift_JIS"); the full name
+    /// when there is no well-known short form. `hasBOM` adds "with BOM" for UTF-8 (UTF-16/32 files
+    /// normally carry one, so it isn't shown for them).
+    public static func shortName(for encoding: String.Encoding, hasBOM: Bool = false) -> String {
+        let base = shortBaseName(for: encoding)
+        return hasBOM && encoding == .utf8 ? base + " with BOM" : base
+    }
+
+    private static func shortBaseName(for encoding: String.Encoding) -> String {
+        guard let iana = ianaName(cfEncoding(encoding))?.lowercased() else { return info(for: encoding).name }
+        switch iana {
+        case "us-ascii": return "ASCII"
+        case "macintosh": return "Mac Roman"
+        case "shift_jis", "cp932", "windows-31j", "x-sjis": return "Shift_JIS"
+        case "big5": return "Big5"
+        case "big5-hkscs": return "Big5-HKSCS"
+        default: break
+        }
+        if iana.hasPrefix("x-") || iana.hasPrefix("cp") || iana.hasPrefix("ibm") { return info(for: encoding).name }
+        if iana.hasPrefix("windows-") { return "Windows-" + iana.dropFirst("windows-".count) }
+        if iana.hasPrefix("utf-"), iana.hasSuffix("le") || iana.hasSuffix("be") {
+            return iana.dropLast(2).uppercased() + " " + iana.suffix(2).uppercased()
+        }
+        return iana.uppercased()
+    }
+
     // MARK: Settings names
 
     /// IANA charset name (e.g. "utf-8", "windows-1251") used in settings.json.

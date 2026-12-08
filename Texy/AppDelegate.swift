@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings = Settings()
     private var appearanceObservation: NSKeyValueObservation?
     private let router = CommandRouter()
+    private var documentController: DocumentController?
+    /// Files to open that arrived before the first frame (Finder, Dock, `open -a Texy file`).
+    private var pendingOpenURLs: [URL] = []
 
     // Keybindings: loaded and watched after the first frame.
     private var keybindingsFile: ConfigFile<[KeyBindingEntry]>?
@@ -34,9 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func finishLaunchingAfterFirstFrame() {
+        if let controller = windowController { documentController = DocumentController(windowController: controller) }
         installHandlers()
         loadKeybindings()
         NSApp.mainMenu = MenuBuilder.build(catalog: CommandCatalog.all, keymap: keymap, target: router)
+        documentController?.attachMenus(in: NSApp.mainMenu)
         #if DEBUG
         NSApp.mainMenu?.addItem(makeDebugMenuItem())
         #endif
@@ -46,6 +51,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.applyTheme()
         }
         applyTheme()   // in case the appearance changed between launch and now
+        if !pendingOpenURLs.isEmpty {
+            documentController?.open(urls: pendingOpenURLs)
+            pendingOpenURLs = []
+        }
+    }
+
+    /// Finder (double-click, Open With), a drop on the Dock icon, and `open -a Texy file`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let documentController {
+            documentController.open(urls: urls)
+        } else {
+            pendingOpenURLs += urls   // before the first frame: opened right after it
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -62,8 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Commands
 
-    /// Handlers for the commands this task implements. Commands of later tasks (open/save: Task 12,
-    /// agent: Task 14, settings: Task 15, updates) have no handler yet, so their items are disabled.
+    /// Handlers for the implemented commands. Commands of later tasks (agent: Task 14, settings:
+    /// Task 15, updates) have no handler yet, so their items are disabled.
     private func installHandlers() {
         var h: [CommandID: () -> Void] = [:]
         var enabled: [CommandID: () -> Bool] = [:]
@@ -81,6 +99,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             wc.newTab()
         }
         enabled[.fileNew] = { [weak self] in self?.windowController?.window?.attachedSheet == nil }
+        // Opening and saving (DocumentController).
+        h[.fileOpen] = { [weak self] in
+            guard let self, let wc = self.windowController, wc.window?.attachedSheet == nil else { return }
+            self.documentController?.showOpenPanel()
+        }
+        enabled[.fileOpen] = { [weak self] in self?.windowController?.window?.attachedSheet == nil }
+        func document(_ id: CommandID, when: @escaping (Tab) -> Bool = { _ in true },
+                      _ body: @escaping (DocumentController, Tab) -> Void) {
+            h[id] = { [weak self] in
+                guard let self, let wc = self.windowController, wc.acceptsCommands, let tab = wc.tabs.active,
+                      let dc = self.documentController, when(tab) else { return }
+                body(dc, tab)
+            }
+            enabled[id] = { [weak self] in
+                guard let wc = self?.windowController, wc.acceptsCommands, let tab = wc.tabs.active else { return false }
+                return when(tab)
+            }
+        }
+        let idle: (Tab) -> Bool = { !$0.isLoading && !$0.isSaving }
+        document(.fileSave, when: idle) { $0.save($1) }
+        document(.fileSaveAs, when: idle) { $0.saveAs($1) }
+        document(.fileRevert, when: { $0.fileURL != nil && idle($0) }) { $0.revert($1) }
+        document(.fileReopenWithEncoding, when: { $0.fileURL != nil && idle($0) }) { $0.chooseEncoding(for: $1, reopen: true) }
+        document(.fileSaveWithEncoding, when: { !$0.isLoading }) { $0.chooseEncoding(for: $1, reopen: false) }
+        h[.fileSaveAll] = { [weak self] in
+            guard let wc = self?.windowController, wc.acceptsCommands else { return }
+            self?.documentController?.saveAll()
+        }
+        enabled[.fileSaveAll] = { [weak self] in
+            guard let wc = self?.windowController, wc.acceptsCommands else { return false }
+            return wc.tabs.tabs.contains { $0.isDirty }
+        }
+
         h[.fileClose] = { [weak self] in
             guard let wc = self?.windowController, wc.acceptsCommands, let tab = wc.tabs.active else { return }
             wc.requestClose(tab)

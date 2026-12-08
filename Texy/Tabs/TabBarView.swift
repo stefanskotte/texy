@@ -19,6 +19,8 @@ final class TabBarView: NSView {
     var onClose: ((UUID) -> Void)?
     var onMove: ((_ from: Int, _ to: Int) -> Void)?
     var onNewTab: (() -> Void)?
+    /// Files dropped on the tab bar (registered for `.fileURL` after launch).
+    var onOpenFiles: (([URL]) -> Void)?
 
     var backgroundColor: NSColor = .windowBackgroundColor { didSet { needsDisplay = true } }
     var activeColor: NSColor = .textBackgroundColor { didSet { needsDisplay = true } }
@@ -267,6 +269,18 @@ final class TabBarView: NSView {
             hovered = nil
             needsDisplay = true
         }
+    }
+
+    // MARK: File drops
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        FileDrop.urls(in: sender) != nil && onOpenFiles != nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = FileDrop.urls(in: sender), let onOpenFiles else { return false }
+        onOpenFiles(urls)
+        return true
     }
 
     // MARK: Accessibility

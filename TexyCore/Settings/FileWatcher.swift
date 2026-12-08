@@ -1,6 +1,7 @@
 import Foundation
 
 /// Watches one file path and survives atomic saves (rename over the file) and delete/re-create.
+/// A delete is reported, and so is the file coming back.
 /// Changes are coalesced with a 50 ms debounce and delivered on `queue`.
 public final class FileWatcher: @unchecked Sendable {
     private let path: String
@@ -49,8 +50,10 @@ public final class FileWatcher: @unchecked Sendable {
             if !src.data.isDisjoint(with: [.delete, .rename]) {
                 src.cancel()
                 self.source = nil
+                // Notify either way: a deleted file is a change too (watchers check what's there).
+                // If it comes back within the retry window, that is reported again.
                 if !self.open() { self.retryOpen(attempt: 1, notifyOnSuccess: true) }
-                else { self.scheduleNotify() }
+                self.scheduleNotify()
             } else {
                 self.scheduleNotify()
             }

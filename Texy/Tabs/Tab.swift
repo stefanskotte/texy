@@ -48,6 +48,22 @@ final class Tab {
     var savedScrollY: CGFloat = 0
     /// False while a restored tab's text has not been read yet (session restore, Task 13).
     var isLoaded: Bool
+    /// A background load (large file, reload, reopen) is in flight: the editor is read-only and
+    /// shows a progress bar until the text is installed.
+    var isLoading = false
+    /// A background save is in flight.
+    var isSaving = false
+    /// Set by "Reopen with Encoding": reload and revert decode with it instead of detecting.
+    var forcedEncoding: String.Encoding?
+    /// The user chose "Open Anyway" for a binary-looking file: reloads accept it too.
+    var allowsBinary = false
+    /// Word wrap stays off for this tab (it has lines over `LongLines.limit`).
+    var forceNoWrap = false
+    var longLineMessageShown = false
+    /// The change banner this tab shows, if any.
+    var banner: ChangeBanner.Kind?
+    /// Watches `fileURL` for external changes.
+    var watcher: FileWatcher?
     /// Created on first activation.
     var view: (scroll: NSScrollView, text: EditorTextView)?
     var ruler: LineNumberRulerView?
@@ -96,6 +112,8 @@ final class Tab {
         if let ruler { NotificationCenter.default.removeObserver(ruler) }
         view = nil
         ruler = nil
+        watcher?.stop()
+        watcher = nil
         undoManager.removeAllActions()
     }
 }

@@ -20,6 +20,44 @@ final class EditorTextView: NSTextView {
         didSet { needsDisplay = true }
     }
 
+    // MARK: File drops
+
+    /// Dropped file URLs open as tabs instead of being inserted; text drags behave as usual.
+    var onOpenFiles: (([URL]) -> Void)?
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        let types = super.acceptableDragTypes
+        return types.contains(.fileURL) ? types : types + [.fileURL]
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onOpenFiles != nil, FileDrop.urls(in: sender) != nil { return .copy }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onOpenFiles != nil, FileDrop.urls(in: sender) != nil { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if onOpenFiles != nil, FileDrop.urls(in: sender) != nil { return true }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let onOpenFiles, let urls = FileDrop.urls(in: sender) {
+            onOpenFiles(urls)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, onOpenFiles != nil, FileDrop.urls(in: sender) != nil { return }
+        super.concludeDragOperation(sender)
+    }
+
     // MARK: No-wrap width
 
     /// Wrap off: the view keeps a width it manages itself instead of being horizontally resizable.

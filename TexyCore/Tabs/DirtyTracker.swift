@@ -9,6 +9,8 @@ public final class DirtyTracker {
     public private(set) var changeCount = 0
     private var savedCount: Int? = 0
     private var marked = false
+    /// The change count of a save in flight, and whether that state is still reachable by undo/redo.
+    private var snapshot: (count: Int, reachable: Bool, markedSince: Bool)?
     private let undoManager: UndoManager
     private var observers: [NSObjectProtocol] = []
 
@@ -36,6 +38,7 @@ public final class DirtyTracker {
             let undo = tracker.undoManager
             guard undo.groupingLevel == 0, !undo.isUndoing, !undo.isRedoing else { return }
             if let saved = tracker.savedCount, tracker.changeCount < saved { tracker.savedCount = nil }
+            if let snap = tracker.snapshot, tracker.changeCount < snap.count { tracker.snapshot?.reachable = false }
             tracker.changeCount += 1
         }
         observe(.NSUndoManagerDidUndoChange) { $0.changeCount -= 1 }
@@ -53,9 +56,30 @@ public final class DirtyTracker {
         if isDirty != before { onChange?(isDirty) }
     }
 
+    /// Call when a background save snapshots the text; pass the result to `markSaved(atChangeCount:)`
+    /// when the write succeeded.
+    public func snapshotForSave() -> Int {
+        snapshot = (changeCount, true, false)
+        return changeCount
+    }
+
+    /// A save of the text as it was at `count`: edits made since stay dirty, and undoing back to
+    /// `count` is clean. If the user undid below `count` and edited while the save ran, that state is
+    /// unreachable and the document stays dirty until the next save.
+    public func markSaved(atChangeCount count: Int) {
+        let before = isDirty
+        let reachable = snapshot.map { $0.count != count || $0.reachable } ?? true
+        let markedSince = snapshot?.markedSince ?? false   // e.g. an encoding change while saving
+        snapshot = nil
+        savedCount = reachable ? count : nil
+        marked = markedSince
+        if isDirty != before { onChange?(isDirty) }
+    }
+
     public func markDirty() {
         let before = isDirty
         marked = true
+        snapshot?.markedSince = true
         if isDirty != before { onChange?(isDirty) }
     }
 }

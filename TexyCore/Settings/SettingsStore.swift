@@ -103,6 +103,11 @@ public final class SettingsStore {
     }
 
     private func write(_ value: Settings) -> String? {
+        if let error = file.lastError, error.isTooLarge {
+            let limit = ByteCountFormatter.string(fromByteCount: Int64(file.maxBytes), countStyle: .file)
+            return "settings.json is too large (over \(limit)), so it wasn’t read and the change wasn’t saved. "
+                + "Make the file smaller to save changes."
+        }
         if let error = file.lastError {
             return "settings.json has an error" + (error.line.map { " on line \($0)" } ?? "")
                 + ", so the change wasn’t saved. Fix the file to save changes."

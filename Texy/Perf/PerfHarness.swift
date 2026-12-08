@@ -189,6 +189,9 @@ enum PerfHarness {
         let clip = view.scroll.contentView
         var drag: [Double] = []
         var steps: [Double] = []
+        var stepWork: [Double] = [], stepCPU: [Double] = [], stepLate: [Double] = []
+        var stepFlush: [Double] = [], stepGapCPU: [Double] = [], stepSwitches: [Double] = []
+        var lastCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let dragFrames = 600, stepFrames = 300
         var frame = 0
         var last = CACurrentMediaTime()
@@ -204,20 +207,46 @@ enum PerfHarness {
                     scrollTimer?.invalidate()
                     summarize("drag_frame", drag)
                     summarize("step_frame", steps)
+                    // The step frames split: wall time of the work, CPU time of the work, and how late
+                    // the timer fired (load or a busy main thread).
+                    summarize("step_work", stepWork)
+                    summarize("step_cpu", stepCPU)
+                    summarize("step_late", stepLate)
+                    // Where a slow step went: waiting in CATransaction.flush, main-thread CPU between
+                    // frames (work that could delay the timer), involuntary context switches (load).
+                    summarize("step_flush", stepFlush)
+                    summarize("step_gap_cpu", stepGapCPU)
+                    summarize("step_preempted", stepSwitches)
                     report("final_height_pt", view.text.frame.height)
                     return finish()
                 }
                 let t0 = CACurrentMediaTime()
+                let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                var usage0 = rusage(); getrusage(RUSAGE_SELF, &usage0)
                 clip.scroll(to: NSPoint(x: 0, y: y))
                 view.scroll.reflectScrolledClipView(clip)
                 view.scroll.window?.displayIfNeeded()
+                let tf = CACurrentMediaTime()
                 CATransaction.flush()
                 let t1 = CACurrentMediaTime()
+                var usage1 = rusage(); getrusage(RUSAGE_SELF, &usage1)
+                let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1e6
                 // Work time of this frame; a frame that also started late (main thread busy) counts the delay.
                 let late = max(0, (t0 - last) * 1000 - 1000.0 / 60 - 2)
                 let sample = (t1 - t0) * 1000 + late
-                if frame < dragFrames { drag.append(sample) } else { steps.append(sample) }
+                if frame < dragFrames {
+                    drag.append(sample)
+                } else {
+                    steps.append(sample)
+                    stepWork.append((t1 - t0) * 1000)
+                    stepCPU.append(cpu)
+                    stepLate.append(late)
+                    stepFlush.append((t1 - tf) * 1000)
+                    stepGapCPU.append(Double(c0 - lastCPU) / 1e6)
+                    stepSwitches.append(Double(usage1.ru_nivcsw - usage0.ru_nivcsw))
+                }
                 last = t0
+                lastCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                 frame += 1
             }
         }

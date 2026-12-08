@@ -13,7 +13,7 @@ support=$(mktemp -d -t texy-perf)
 log=$(mktemp -t texy-perf-log)
 trap 'rm -rf "$support" "$log"' EXIT
 echo "load: $(sysctl -n vm.loadavg)"
-TEXY_SUPPORT_DIR="${TEXY_SUPPORT_DIR:-$support}" TEXY_PERF="$scenario" TEXY_PERF_DELAY=3 "$bin" > "$log" &
+TEXY_SUPPORT_DIR="${TEXY_SUPPORT_DIR:-$support}" TEXY_PERF="$scenario" TEXY_PERF_DELAY=3 "$bin" -ApplePersistenceIgnoreState YES > "$log" &
 pid=$!
 sleep 1
 rm -rf "$out"

@@ -30,6 +30,8 @@ public enum ShortcutEditError: Error, Equatable, LocalizedError {
         switch self {
         case let .duplicates(combos):
             return "\(combos.map(\.displayString).joined(separator: ", ")) would trigger more than one command."
+        case let .fileHasErrors(error) where error.isTooLarge:
+            return "keybindings.json is too large, so it wasn’t read. Make the file smaller, or use Reset All."
         case let .fileHasErrors(error):
             return "keybindings.json has an error" + (error.line.map { " on line \($0)" } ?? "")
                 + ". Fix it, or use Reset All."

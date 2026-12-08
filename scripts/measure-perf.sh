@@ -26,6 +26,6 @@ for i in $(seq 1 "$runs"); do
   support="${TEXY_SUPPORT_DIR:-}"
   scratch=""
   if [ -z "$support" ]; then scratch=$(mktemp -d -t texy-perf); support="$scratch"; fi
-  TEXY_SUPPORT_DIR="$support" TEXY_PERF="$scenario" "$bin" | sed "s/^/run $i: /"
+  TEXY_SUPPORT_DIR="$support" TEXY_PERF="$scenario" "$bin" -ApplePersistenceIgnoreState YES | sed "s/^/run $i: /"
   [ -n "$scratch" ] && rm -rf "$scratch"
 done

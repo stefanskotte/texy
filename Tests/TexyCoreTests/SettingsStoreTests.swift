@@ -92,6 +92,19 @@ import Foundation
         #expect(try String(contentsOf: store.url, encoding: .utf8) == #"{"fontSize": "#)
     }
 
+    /// The refusal names the real problem: the file is too large, not "has an error".
+    @Test func updateExplainsAnOversizedFile() throws {
+        let url = try TempDir.make().appending(path: "settings.json")
+        let big = Data(count: ConfigFile<Settings>.defaultMaxBytes + 1)
+        try big.write(to: url)
+        let store = SettingsStore(url: url)
+        let problem = store.update { $0.wordWrap = true }
+        #expect(problem?.contains("too large") == true)
+        #expect(problem?.contains("has an error") == false)
+        #expect(store.settings.wordWrap)
+        #expect(try Data(contentsOf: url) == big)   // never overwritten
+    }
+
     @Test func fixingTheFileAppliesIt() throws {
         let (store, _) = try makeStore(#"{"fontSize": "#)
         #expect(store.lastError != nil)

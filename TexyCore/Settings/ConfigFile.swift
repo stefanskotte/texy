@@ -4,10 +4,13 @@ public struct ConfigError: Error, Equatable {
     public var message: String
     /// 1-based line of the syntax error, when known.
     public var line: Int?
+    /// The file was over the size limit and wasn't read.
+    public var isTooLarge: Bool
 
-    public init(message: String, line: Int? = nil) {
+    public init(message: String, line: Int? = nil, isTooLarge: Bool = false) {
         self.message = message
         self.line = line
+        self.isTooLarge = isTooLarge
     }
 }
 
@@ -16,10 +19,11 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
     /// settings.json and keybindings.json are read before the first frame (or right after it): a file
     /// larger than this is refused unread, so a runaway file can't slow launch.
     public static var defaultMaxBytes: Int { 1024 * 1024 }
+    static var tooLargeMessage: String { "The file is too large" }
 
     public let url: URL
     private let defaults: T
-    private let maxBytes: Int
+    public let maxBytes: Int
     private let lock = NSLock()
     private var _current: T
     private var _lastError: ConfigError?
@@ -36,10 +40,13 @@ public final class ConfigFile<T: Codable & Equatable & Sendable>: @unchecked Sen
 
     @discardableResult
     public func reload() -> Result<T, ConfigError> {
-        // `attributesOfItem`, not URL resource values: those are cached per URL and would miss a rewrite.
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxBytes {
+        // The target's size (a dotfiles-style symlink is followed), read with `attributesOfItem`: URL
+        // resource values are cached per URL and would miss a rewrite.
+        let target = url.resolvingSymlinksInPath().path
+        if let size = (try? FileManager.default.attributesOfItem(atPath: target))?[.size] as? Int, size > maxBytes {
             let limit = ByteCountFormatter.string(fromByteCount: Int64(maxBytes), countStyle: .file)
-            return fail(ConfigError(message: "The file is too large (over \(limit)), so it wasn’t read.", line: nil))
+            return fail(ConfigError(message: "\(Self.tooLargeMessage) (over \(limit)), so it wasn’t read.", line: nil,
+                                    isTooLarge: true))
         }
         let data: Data
         do {

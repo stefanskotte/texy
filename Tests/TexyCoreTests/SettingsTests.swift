@@ -70,6 +70,39 @@ import Foundation
         #expect(file.reload() == .success(Settings(fontSize: 12)))
     }
 
+    @Test func sizeLimitBoundary() throws {
+        let url = try configURL()
+        let file = ConfigFile(url: url, defaults: Settings(), maxBytes: 4096)
+        func write(bytes: Int) throws {
+            let head = #"{"fontSize": 14, "pad": ""#, tail = #""}"#
+            let json = head + String(repeating: "x", count: bytes - head.utf8.count - tail.utf8.count) + tail
+            try Data(json.utf8).write(to: url)
+            #expect(try Data(contentsOf: url).count == bytes)
+        }
+        try write(bytes: 4096)
+        #expect(file.reload() == .success(Settings(fontSize: 14)))   // exactly the limit: read
+        try write(bytes: 4097)
+        guard case .failure(let error) = file.reload() else {
+            Issue.record("expected failure one byte over the limit"); return
+        }
+        #expect(error.message.contains("too large"))
+    }
+
+    /// A dotfiles-style settings.json that is a symlink: the size of the target counts.
+    @Test func sizeGuardFollowsSymlinks() throws {
+        let dir = try TempDir.make()
+        let target = dir.appending(path: "dotfiles-settings.json")
+        try Data((#"{"fontSize": 9, "pad": ""# + String(repeating: "x", count: 5000) + #""}"#).utf8).write(to: target)
+        let link = dir.appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let file = ConfigFile(url: link, defaults: Settings(), maxBytes: 4096)
+        guard case .failure(let error) = file.reload() else {
+            Issue.record("expected the symlinked file to be refused"); return
+        }
+        #expect(error.message.contains("too large"))
+        #expect(file.current == Settings())
+    }
+
     @Test func oversizedSettingsAtLaunchUseDefaults() throws {
         let url = try configURL()
         try Data(count: 2 * 1024 * 1024).write(to: url)

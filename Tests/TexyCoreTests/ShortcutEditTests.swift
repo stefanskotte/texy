@@ -262,4 +262,13 @@ import Foundation
         let withIssue = good + [KeyBindingEntry(keys: "cmd+shift+l", command: "nope")]
         #expect(!KeybindingsStore.verify(withIssue, desired: desired, catalog: CommandCatalog.all))
     }
+
+    @Test func oversizedKeybindingsFileIsExplained() {
+        let tooLarge = ConfigError(message: "The file is too large (over 1 MB), so it wasn’t read.", isTooLarge: true)
+        let text = ShortcutEditError.fileHasErrors(tooLarge).errorDescription ?? ""
+        #expect(text.contains("keybindings.json is too large"))
+        #expect(!text.contains("has an error"))
+        let broken = ShortcutEditError.fileHasErrors(ConfigError(message: "x", line: 3)).errorDescription ?? ""
+        #expect(broken.contains("has an error on line 3"))
+    }
 }

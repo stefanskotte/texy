@@ -6,7 +6,7 @@ public struct AgentSettings: Codable, Equatable, Sendable {
     public var maxTokens: Int?
     public var systemPromptExtra: String
 
-    public init(model: String = "claude-haiku-5-5", maxTokens: Int? = nil, systemPromptExtra: String = "") {
+    public init(model: String = ModelCatalog.defaultID, maxTokens: Int? = nil, systemPromptExtra: String = "") {
         self.model = model
         self.maxTokens = maxTokens
         self.systemPromptExtra = systemPromptExtra

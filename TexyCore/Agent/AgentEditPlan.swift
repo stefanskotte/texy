@@ -79,8 +79,9 @@ public enum AgentApplyPlan: Equatable, Sendable {
 
     /// The model's output uses LF. Single-style documents hold LF in memory (their style is applied
     /// on save), so any stray CR in the output is normalized to LF. A mixed document is kept byte-exact:
-    /// only the target changes, and the output takes the target's own style when the target uses
-    /// exactly one (CRLF or CR); otherwise LF. The rest of the document is never converted.
+    /// only the target changes, and the output takes the target's dominant ending
+    /// (`AgentLineEndings.dominant`). The caller then re-detects the document's ending
+    /// (`AgentLineEndings.afterApply`).
     public static func make(target: AgentTarget, current: NSString, result: String, lineEnding: LineEnding) -> AgentApplyPlan {
         let range = target.range
         guard current.length == target.documentLength, NSMaxRange(range) <= current.length,
@@ -89,17 +90,68 @@ public enum AgentApplyPlan: Equatable, Sendable {
         }
         let replacement: String
         if lineEnding == .mixed {
-            switch LineEnding.detect(in: target.original) {
-            case .crlf: replacement = LineEnding.convert(result, to: .crlf)
-            case .cr: replacement = LineEnding.convert(result, to: .cr)
-            case .lf, .mixed: replacement = result
-            }
+            replacement = LineEnding.convert(result, to: AgentLineEndings.dominant(in: target.original))
         } else {
             replacement = result.contains("\r") ? LineEnding.convert(result, to: .lf) : result
         }
         if (replacement as NSString).isEqual(to: target.original) { return .unchanged }
         let length = (replacement as NSString).length
         return .replace(range: range, replacement: replacement, selection: NSRange(location: range.location, length: length))
+    }
+}
+
+/// The document's line ending after an agent result went into a mixed document.
+public struct AgentLineEndingFix: Equatable, Sendable {
+    public let ending: LineEnding
+    /// The whole document with LF breaks, when it became CRLF- or CR-only: single-style documents
+    /// hold LF in memory and get their style on save. Nil when no rewrite is needed.
+    public let normalized: String?
+    /// The applied result's selection in the (possibly normalized) document.
+    public let selection: NSRange
+
+    public init(ending: LineEnding, normalized: String?, selection: NSRange) {
+        self.ending = ending
+        self.normalized = normalized
+        self.selection = selection
+    }
+}
+
+public enum AgentLineEndings {
+    /// The most common break style in `text`. Ties, and text without breaks, give LF.
+    public static func dominant(in text: String) -> LineEnding {
+        var lf = 0, crlf = 0, cr = 0
+        var previousCR = false
+        for byte in text.utf8 {
+            if previousCR {
+                previousCR = false
+                if byte == 0x0A { crlf += 1; continue }
+                cr += 1
+            }
+            if byte == 0x0D { previousCR = true } else if byte == 0x0A { lf += 1 }
+        }
+        if previousCR { cr += 1 }
+        if crlf > lf, crlf > cr { return .crlf }
+        if cr > lf, cr > crlf { return .cr }
+        return .lf
+    }
+
+    /// Re-detects the ending of a mixed document after a result was applied (O(document), once per
+    /// apply). If it is now CRLF- or CR-only, the text is rewritten with LF and `selection` moved to match.
+    public static func afterApply(document: String, selection: NSRange) -> AgentLineEndingFix {
+        let ending = LineEnding.detect(in: document)
+        guard ending == .crlf || ending == .cr else {
+            return AgentLineEndingFix(ending: ending, normalized: nil, selection: selection)
+        }
+        let ns = document as NSString
+        let lf = LineEnding.convert(document, to: .lf)
+        let location = min(selection.location, ns.length)
+        let prefix = LineEnding.convert(ns.substring(to: location), to: .lf) as NSString
+        let selected = LineEnding.convert(ns.substring(with: NSRange(location: location,
+                                          length: min(selection.length, ns.length - location))), to: .lf) as NSString
+        let total = (lf as NSString).length
+        let start = min(prefix.length, total)
+        return AgentLineEndingFix(ending: ending, normalized: lf,
+                                  selection: NSRange(location: start, length: min(selected.length, total - start)))
     }
 }
 
@@ -153,6 +205,16 @@ public enum AgentText {
     public static let targetChanged =
         "The text changed while Claude was working, so nothing was applied. Copy the result, or press Esc."
     public static let noChanges = "Claude returned the text unchanged."
+
+    public static func lineEndingMessage(_ ending: LineEnding) -> String {
+        let name: String
+        switch ending {
+        case .crlf: name = "CRLF"
+        case .cr: name = "CR"
+        case .lf, .mixed: name = "LF"
+        }
+        return "Agent result uses \(name) line endings"
+    }
 }
 
 /// ↑/↓ through the history in the agent bar. ↑ from the draft saves it; ↓ past the newest entry

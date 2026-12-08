@@ -33,7 +33,7 @@ final class APIKeySheet: NSObject {
 
     private init(store: SecretStoring, reason: String?) {
         self.store = store
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 190), styleMask: [.titled],
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 214), styleMask: [.titled],
                         backing: .buffered, defer: true)
         super.init()
         let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
@@ -58,15 +58,19 @@ final class APIKeySheet: NSObject {
         cancel.keyEquivalent = "\u{1b}"
 
         let w = content.bounds.width, pad: CGFloat = 20
-        title.frame = NSRect(x: pad, y: 156, width: w - 2 * pad, height: 18)
-        info.frame = NSRect(x: pad, y: 114, width: w - 2 * pad, height: 36)
-        field.frame = NSRect(x: pad, y: 84, width: w - 2 * pad, height: 22)
-        link.frame = NSRect(x: pad - 2, y: 60, width: 240, height: 18)
+        title.frame = NSRect(x: pad, y: 180, width: w - 2 * pad, height: 18)
+        info.frame = NSRect(x: pad, y: 122, width: w - 2 * pad, height: 52)
+        field.frame = NSRect(x: pad, y: 92, width: w - 2 * pad, height: 22)
+        link.frame = NSRect(x: pad - 2, y: 64, width: 240, height: 18)
         link.alignment = .left
         errorLabel.frame = NSRect(x: pad, y: 40, width: w - 2 * pad, height: 16)
         save.frame = NSRect(x: w - pad - 90, y: 10, width: 90, height: 28)
         cancel.frame = NSRect(x: w - pad - 186, y: 10, width: 90, height: 28)
         for view in [title, info, field, link, errorLabel, save, cancel] { content.addSubview(view) }
+        // Enter in the secure field saves (the field editor takes Return before the default button).
+        field.target = self
+        field.action = #selector(save(_:))
+        panel.defaultButtonCell = save.cell as? NSButtonCell
     }
 
     @objc private func save(_ sender: Any?) {

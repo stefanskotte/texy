@@ -245,13 +245,45 @@ final class AgentController {
             undo.beginUndoGrouping()
             tab.storage.replaceCharacters(in: range, with: replacement)
             text.didChangeText()
+            var newSelection = selection
+            var endingMessage: String?
+            if tab.lineEnding == .mixed {
+                // The output took the target's dominant ending; the document may no longer be mixed.
+                endingMessage = AgentText.lineEndingMessage(AgentLineEndings.dominant(in: run.target.original))
+                let fix = AgentLineEndings.afterApply(document: tab.storage.string, selection: selection)
+                var rewritten = fix.normalized == nil
+                if let normalized = fix.normalized {
+                    let full = NSRange(location: 0, length: tab.storage.length)
+                    if text.shouldChangeText(in: full, replacementString: normalized) {
+                        tab.storage.replaceCharacters(in: full, with: normalized)
+                        text.didChangeText()
+                        rewritten = true
+                    }
+                }
+                if rewritten, fix.ending != .mixed {
+                    setLineEndingUndoably(tab, fix.ending)
+                    newSelection = fix.selection
+                }
+            }
             undo.endUndoGrouping()
             undo.setActionName(AgentText.undoActionName(run.instruction))
             text.breakUndoCoalescing()
-            text.setSelectedRange(selection)
-            text.scrollRangeToVisible(selection)
+            text.setSelectedRange(newSelection)
+            text.scrollRangeToVisible(newSelection)
             hideBar(focusEditor: true)
+            if let endingMessage { wc.statusBar.showMessage(endingMessage) }
         }
+    }
+
+    /// Sets the tab's line ending and registers the inverse, so undo and redo of an agent result in a
+    /// mixed document restore it (as Convert Line Endings does in `DocumentController`).
+    private func setLineEndingUndoably(_ tab: Tab, _ ending: LineEnding) {
+        let old = tab.lineEnding
+        tab.lineEnding = ending
+        tab.undoManager.registerUndo(withTarget: tab) { [weak self] tab in
+            MainActor.assumeIsolated { self?.setLineEndingUndoably(tab, old) }
+        }
+        wc.tabDidChangeDocument(tab)
     }
 
     private func showKeptResult(_ result: String, tab: Tab, text: EditorTextView) {

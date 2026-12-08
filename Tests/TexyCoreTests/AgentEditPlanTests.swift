@@ -119,7 +119,7 @@ struct AgentApplyPlanTests {
         }
     }
 
-    @Test func mixedDocumentResultTakesTheTargetsOwnStyle() throws {
+    @Test func mixedDocumentResultTakesTheTargetsDominantEnding() throws {
         let doc = "a\nb\r\nc\r\nd"
         let t = try target(doc, NSRange(location: 2, length: 6))   // "b\r\nc\r\n": CRLF only
         let plan = AgentApplyPlan.make(target: t, current: doc as NSString, result: "B\nC\n", lineEnding: .mixed)
@@ -127,12 +127,57 @@ struct AgentApplyPlanTests {
                                  selection: NSRange(location: 2, length: 6)))
     }
 
-    @Test func mixedDocumentWithMixedTargetKeepsLF() throws {
-        let doc = "a\nb\r\nc"
+    @Test func mixedTargetUsesItsMostCommonEnding() throws {
+        // Whole document: two CRLF, one LF → CRLF.
+        let doc = "a\r\nb\r\nc\nd"
         let t = try target(doc, NSRange(location: 0, length: 0))
-        let plan = AgentApplyPlan.make(target: t, current: doc as NSString, result: "x\ny", lineEnding: .mixed)
-        #expect(plan == .replace(range: NSRange(location: 0, length: 6), replacement: "x\ny",
-                                 selection: NSRange(location: 0, length: 3)))
+        let plan = AgentApplyPlan.make(target: t, current: doc as NSString, result: "x\ny\rz", lineEnding: .mixed)
+        #expect(plan == .replace(range: NSRange(location: 0, length: 9), replacement: "x\r\ny\r\nz",
+                                 selection: NSRange(location: 0, length: 7)))
+    }
+}
+
+struct AgentLineEndingTests {
+    @Test func dominantCountsEachStyle() {
+        #expect(AgentLineEndings.dominant(in: "a\r\nb\r\nc\n") == .crlf)
+        #expect(AgentLineEndings.dominant(in: "a\rb\rc\r\n") == .cr)
+        #expect(AgentLineEndings.dominant(in: "a\nb\nc\r") == .lf)
+        #expect(AgentLineEndings.dominant(in: "a\r\n") == .crlf)
+        #expect(AgentLineEndings.dominant(in: "a\rb") == .cr)
+    }
+
+    @Test func tiesAndNoBreaksGoToLF() {
+        #expect(AgentLineEndings.dominant(in: "a\nb\r\n") == .lf)
+        #expect(AgentLineEndings.dominant(in: "a\rb\r\n") == .lf)        // CR vs CRLF tie
+        #expect(AgentLineEndings.dominant(in: "a\nb\rc\r\n") == .lf)
+        #expect(AgentLineEndings.dominant(in: "abc") == .lf)
+    }
+
+    @Test func afterApplyStaysMixedWhenStillMixed() {
+        let fix = AgentLineEndings.afterApply(document: "a\nb\r\nc", selection: NSRange(location: 2, length: 3))
+        #expect(fix == AgentLineEndingFix(ending: .mixed, normalized: nil, selection: NSRange(location: 2, length: 3)))
+    }
+
+    @Test func afterApplyBecomingLFNeedsNoRewrite() {
+        let fix = AgentLineEndings.afterApply(document: "a\nb\nc", selection: NSRange(location: 0, length: 5))
+        #expect(fix == AgentLineEndingFix(ending: .lf, normalized: nil, selection: NSRange(location: 0, length: 5)))
+    }
+
+    @Test func afterApplyBecomingCRLFHoldsLFInMemoryAndMapsSelection() {
+        // "a\r\n[B\r\nC]\r\nd": the selection "B\r\nC" moves back by one (the CRLF before it).
+        let fix = AgentLineEndings.afterApply(document: "a\r\nB\r\nC\r\nd", selection: NSRange(location: 3, length: 4))
+        #expect(fix == AgentLineEndingFix(ending: .crlf, normalized: "a\nB\nC\nd", selection: NSRange(location: 2, length: 3)))
+    }
+
+    @Test func afterApplyBecomingCRKeepsOffsets() {
+        let fix = AgentLineEndings.afterApply(document: "a\rb\rc", selection: NSRange(location: 2, length: 3))
+        #expect(fix == AgentLineEndingFix(ending: .cr, normalized: "a\nb\nc", selection: NSRange(location: 2, length: 3)))
+    }
+
+    @Test func messageNamesTheEnding() {
+        #expect(AgentText.lineEndingMessage(.crlf) == "Agent result uses CRLF line endings")
+        #expect(AgentText.lineEndingMessage(.cr) == "Agent result uses CR line endings")
+        #expect(AgentText.lineEndingMessage(.lf) == "Agent result uses LF line endings")
     }
 }
 

@@ -464,7 +464,8 @@ extension EditorTextView {
 
     // MARK: Adding carets
 
-    /// The carets, or the native selection as one caret in single-cursor mode.
+    /// The carets, or the native selection as one caret in single-cursor mode. NSTextView has no public
+    /// selection direction (`selectionAffinity` is about line wrapping), so the caret is forward.
     var currentCarets: CaretSet {
         if let carets { return carets }
         let r = selectedRange()
@@ -508,7 +509,8 @@ extension EditorTextView {
     // MARK: Mouse
 
     /// ⌥-click adds an empty caret where the mouse went down; ⌥-drag replaces the carets with a column
-    /// from the mouse-down point to the mouse, updated as the mouse moves.
+    /// from the mouse-down point to the mouse, updated as the mouse moves (and as the view autoscrolls
+    /// while the mouse is held still outside it). Columns are display columns (tabs expanded).
     func optionMouseDown(with event: NSEvent) {
         guard let window else { return }
         if window.firstResponder !== self { window.makeFirstResponder(self) }
@@ -516,19 +518,29 @@ extension EditorTextView {
         let (anchor, anchorColumn) = columnPoint(at: start)
         let base = currentCarets
         var dragged = false, beeped = false
-        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
-                                          inMode: .eventTracking, dequeue: true) {
+        var lastDrag: NSEvent?
+        defer { if dragged { NSEvent.stopPeriodicEvents() } }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic],
+                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
             if next.type == .leftMouseUp { break }
-            let point = convert(next.locationInWindow, from: nil)
-            if !dragged {
-                // A few points of slack, so a click that wobbles is still a click.
-                guard hypot(point.x - start.x, point.y - start.y) >= 3 else { continue }
-                dragged = true
+            if next.type == .leftMouseDragged {
+                lastDrag = next
+                if !dragged {
+                    // A few points of slack, so a click that wobbles is still a click.
+                    let point = convert(next.locationInWindow, from: nil)
+                    guard hypot(point.x - start.x, point.y - start.y) >= 3 else { continue }
+                    dragged = true
+                    // Periodic events keep autoscrolling while the mouse is held still past an edge.
+                    NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 0.05)
+                }
             }
-            autoscroll(with: next)
+            guard dragged, let lastDrag else { continue }
+            autoscroll(with: lastDrag)
+            // After scrolling: the mouse's window location in the view's new coordinates.
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
             let (head, headColumn) = columnPoint(at: point)
-            if let set = MultiCursor.rectangle(in: document, anchor: anchor, head: head,
-                                               anchorColumn: anchorColumn, headColumn: headColumn) {
+            if let set = MultiCursor.rectangle(in: document, anchor: anchor, head: head, anchorColumn: anchorColumn,
+                                               headColumn: headColumn, tabWidth: tabSize) {
                 breakUndoCoalescing()
                 setCarets(set)
             } else if !beeped {
@@ -539,20 +551,29 @@ extension EditorTextView {
         if !dragged { applyAdded(base.adding(Caret(anchor))) }
     }
 
-    /// The insertion offset under `point` (view coordinates) and its UTF-16 column from the line start.
-    /// Past the end of a line the column keeps growing by one per space width, so a column dragged
-    /// across short lines keeps the mouse's column (the model clamps it to each line).
+    /// The insertion offset under `point` (view coordinates), for the line, and the display column under
+    /// the mouse: whole space widths from the start of its line fragment, plus the display columns of
+    /// the logical line before that fragment (word wrap). From the mouse x rather than the offset, so the
+    /// column stays under the mouse past a line's end and inside tabs.
     private func columnPoint(at point: NSPoint) -> (offset: Int, column: Int) {
         let doc = document
         let offset = characterIndexForInsertion(at: point)
-        var column = offset - MultiCursor.lineStart(at: offset, in: doc)
-        let atLineEnd = offset >= doc.length || isLineTerminator(at: offset)
-        if atLineEnd, let font, let end = caretRect(at: offset) {
-            let x = point.x - textContainerOrigin.x
-            let space = (" " as NSString).size(withAttributes: [.font: font]).width
-            if space > 0, x > end.minX + space / 2 { column += Int(((x - end.minX) / space).rounded()) }
+        let lineStart = MultiCursor.lineStart(at: offset, in: doc)
+        guard let layoutManager, let textContainer, let font else { return (offset, offset - lineStart) }
+        let space = (" " as NSString).size(withAttributes: [.font: font]).width
+        guard space > 0 else { return (offset, offset - lineStart) }
+        var segmentStart = lineStart
+        var fragmentX: CGFloat = 0
+        if offset > lineStart, doc.length > 0 {
+            var glyphs = NSRange()
+            let glyph = layoutManager.glyphIndexForCharacter(at: min(offset, doc.length - 1))
+            fragmentX = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs).minX
+            let chars = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            segmentStart = min(max(lineStart, chars.location), offset)
         }
-        return (offset, column)
+        let x = point.x - textContainerOrigin.x - fragmentX - textContainer.lineFragmentPadding
+        let before = MultiCursor.displayColumn(at: segmentStart, in: doc, tabWidth: tabSize)
+        return (offset, before + max(0, Int((x / space).rounded())))
     }
 
     // MARK: Drawing

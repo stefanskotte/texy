@@ -79,6 +79,47 @@ struct MultiCursorAddTests {
         let doc = String(repeating: "\n", count: CaretSet.limit + 5) as NSString
         #expect(MultiCursor.rectangle(in: doc, anchor: 0, head: doc.length, anchorColumn: 0, headColumn: 0) == nil)
     }
+    @Test func rectangleDisplayColumnsMatchTabAndSpaceIndent() {
+        // Line 1: tab then "abcdef"; line 2: four spaces then "abcdef". Tab width 4: both start "a" at cell 4.
+        let t = "\tabcdef\n    abcdef" as NSString
+        let r = MultiCursor.rectangle(in: t, anchor: 0, head: 8, anchorColumn: 4, headColumn: 6, tabWidth: 4)!
+        #expect(r.carets.map { t.substring(with: $0.range) } == ["ab", "ab"])
+        #expect(r.carets.map(\.range) == [NSRange(location: 1, length: 2), NSRange(location: 12, length: 2)])
+    }
+    @Test func rectangleTabsStraddlingEdgesSnapOutward() {
+        // "ab\tcd" with tab width 4: a=0 b=1 tab=2..3 c=4 d=5.
+        let t = "ab\tcd\nab\tcd" as NSString
+        // Left edge in the tab (cell 3) snaps to the tab's start; right edge in a tab snaps to its end.
+        let left = MultiCursor.rectangle(in: t, anchor: 0, head: 6, anchorColumn: 3, headColumn: 5, tabWidth: 4)!
+        #expect(left.carets.map(\.range) == [NSRange(location: 2, length: 2), NSRange(location: 8, length: 2)])
+        let right = MultiCursor.rectangle(in: t, anchor: 0, head: 6, anchorColumn: 1, headColumn: 3, tabWidth: 4)!
+        #expect(right.carets.map(\.range) == [NSRange(location: 1, length: 2), NSRange(location: 7, length: 2)])
+        // Leftward drag: the right edge is the anchor, it still snaps to the tab's end.
+        let back = MultiCursor.rectangle(in: t, anchor: 6, head: 0, anchorColumn: 3, headColumn: 1, tabWidth: 4)!
+        #expect(back.carets.map(\.anchor) == [3, 9])
+        #expect(back.carets.map(\.head) == [1, 7])
+        // Past the line's end: content end.
+        let past = MultiCursor.rectangle(in: t, anchor: 0, head: 6, anchorColumn: 5, headColumn: 40, tabWidth: 4)!
+        #expect(past.carets.map(\.range) == [NSRange(location: 4, length: 1), NSRange(location: 10, length: 1)])
+    }
+    @Test func displayColumnExpandsTabs() {
+        let t = "x\nab\tc\td" as NSString
+        #expect(MultiCursor.displayColumn(at: 2, in: t, tabWidth: 4) == 0)
+        #expect(MultiCursor.displayColumn(at: 5, in: t, tabWidth: 4) == 4)
+        #expect(MultiCursor.displayColumn(at: 7, in: t, tabWidth: 4) == 8)
+        #expect(MultiCursor.displayColumn(at: 7, in: t, tabWidth: 1) == 5)
+    }
+    @Test func rectangleTabWidthOneMatchesUTF16Columns() {
+        let t = "a\tbcd\nab\tcd\n\t\tx" as NSString
+        for (a, h) in [(0, 0), (1, 3), (3, 1), (2, 9)] {
+            let one = MultiCursor.rectangle(in: t, anchor: 0, head: t.length, anchorColumn: a, headColumn: h, tabWidth: 1)
+            let plain = MultiCursor.rectangle(in: t, anchor: 0, head: t.length, anchorColumn: a, headColumn: h)
+            #expect(one == plain)
+        }
+        let r = MultiCursor.rectangle(in: t, anchor: 0, head: t.length, anchorColumn: 1, headColumn: 3, tabWidth: 1)!
+        #expect(r.carets.map(\.range) == [NSRange(location: 1, length: 2), NSRange(location: 7, length: 2),
+                                          NSRange(location: 13, length: 2)])
+    }
     @Test func addVerticalStepsFromSelectionEdge() {
         let t = "aaa\nbbb\nccc\nddd" as NSString
         // Selection from line 1 start to line 2 col 2, head on the lower line.

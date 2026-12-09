@@ -53,7 +53,8 @@ final class EditorTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         // ⌥-click adds a caret and ⌥-drag makes a column, instead of NSTextView's rectangular selection.
-        if event.modifierFlags.intersection([.option, .command, .control, .shift]) == .option {
+        // Not while the text can't be edited (read-only or loading): a plain click there.
+        if event.modifierFlags.intersection([.option, .command, .control, .shift]) == .option, isEditable, !blocksUndo {
             onUserInput?()
             return optionMouseDown(with: event)
         }

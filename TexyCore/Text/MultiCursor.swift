@@ -420,23 +420,66 @@ extension MultiCursor {
         return nil
     }
 
-    /// Alt-drag. One caret per line from the anchor's line to the head's line, covering the columns
-    /// (UTF-16, from each line start) clamped to the line. The primary is on the head's line, and each
-    /// caret's head follows the drag (`headColumn`).
+    /// Alt-drag. One caret per line from the anchor's line to the head's line, covering the display columns
+    /// `anchorColumn`...`headColumn`: a tab advances to the next multiple of `tabWidth`, every other
+    /// character is one cell. An edge inside a tab snaps outward (the left edge to the tab's start, the
+    /// right edge to its end); past a line's end it clamps to the content end. The primary is on the
+    /// head's line, and each caret's head follows the drag (`headColumn`). With `tabWidth` 1 the columns
+    /// are character counts from the line start.
     public static func rectangle(in doc: NSString, anchor: Int, head: Int,
-                                 anchorColumn: Int, headColumn: Int) -> CaretSet? {
+                                 anchorColumn: Int, headColumn: Int, tabWidth: Int = 1) -> CaretSet? {
         var start = LineCommands.lineStart(in: doc, at: min(anchor, head))
         let lastStart = LineCommands.lineStart(in: doc, at: max(anchor, head))
+        let width = max(tabWidth, 1)
+        // A zero-width column has no right edge: a cell inside a tab goes to its start.
+        let anchorIsRight = anchorColumn > headColumn, headIsRight = headColumn > anchorColumn
         var carets: [Caret] = []
         while true {
             if carets.count >= CaretSet.limit { return nil }
-            let a = clamped(start, anchorColumn, in: doc)
-            let h = clamped(start, headColumn, in: doc)
+            let a = offset(atCell: anchorColumn, lineStart: start, tabWidth: width, rightEdge: anchorIsRight, in: doc)
+            let h = offset(atCell: headColumn, lineStart: start, tabWidth: width, rightEdge: headIsRight, in: doc)
             carets.append(Caret(anchor: a, head: h))
             if start >= lastStart { break }
             start = LineCommands.lineEnd(in: doc, from: start)
         }
         return CaretSet(carets, primary: head < anchor ? 0 : carets.count - 1)
+    }
+
+    /// Display column of `offset` on its line: tabs advance to the next multiple of `tabWidth`, every
+    /// other character is one cell.
+    public static func displayColumn(at offset: Int, in doc: NSString, tabWidth: Int) -> Int {
+        let width = max(tabWidth, 1)
+        var i = LineCommands.lineStart(in: doc, at: offset), column = 0
+        let target = min(offset, doc.length)
+        while i < target {
+            if doc.character(at: i) == 0x09 {
+                column = (column / width + 1) * width
+                i += 1
+            } else {
+                column += 1
+                i += doc.rangeOfComposedCharacterSequence(at: i).length
+            }
+        }
+        return column
+    }
+
+    /// The offset at display cell `cell` of the line starting at `lineStart`, walking characters and
+    /// expanding tabs. A cell inside a tab gives the tab's end for a right edge, else its start.
+    private static func offset(atCell cell: Int, lineStart: Int, tabWidth: Int, rightEdge: Bool,
+                               in doc: NSString) -> Int {
+        let end = LineCommands.contentEnd(in: doc, from: lineStart)
+        var i = lineStart, column = 0
+        while i < end {
+            if column >= cell { return i }
+            let isTab = doc.character(at: i) == 0x09
+            let length = isTab ? 1 : doc.rangeOfComposedCharacterSequence(at: i).length
+            let next = isTab ? (column / tabWidth + 1) * tabWidth : column + 1
+            // Only a tab is wider than one cell, so only a tab can hold `cell` inside it.
+            if next > cell { return rightEdge ? i + length : i }
+            column = next
+            i += length
+        }
+        return end
     }
 
     /// Start of the line holding `offset` (lines end at LF, CR or CRLF): rectangle columns count from it.

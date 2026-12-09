@@ -29,8 +29,9 @@ import TexyCore
 ///   `multitype_per_key_ms` (median) and `multitype_max_ms`. `multitype:<path>:spread:<count>`: two carets,
 ///   at the start of the first and of the last line (one storage edit spanning the whole file), the view
 ///   following the last; `spreadtop`: the same carets, the view following the first.
-/// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text, the add
-///   commands, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
+/// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, word and line deletes,
+///   scrolling, paste, copy, marked text and its commit, cancel and unmark, the add commands with whole-word
+///   matching, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
 ///   `multicheck=fail:<step>`.
 /// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
 /// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
@@ -376,6 +377,90 @@ enum PerfHarness {
                                 { text.setSelectedRange(NSRange(location: 0, length: 7)) },
                                 { command(.cursorSplitLines) }],
                  { heads() == [2, 5, 7] }),
+                // ⌥⌫ at every caret (the real key path), then ⌃K's selector; undo restores the text.
+                ("deleteword", [{ start("foo bar\nbaz qux", carets: [7, 15]) }, { key("\u{7F}", code: 51, flags: .option) }],
+                 { doc.mutableString == "foo \nbaz " && heads() == [4, 9] && indexOK() }),
+                ("deleteword", [{ text.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:))) }],
+                 { doc.mutableString == "\n" && heads() == [0, 1] && indexOK() }),
+                ("deleteword", [{ undoAll() }], { doc.mutableString == "foo bar\nbaz qux" && indexOK() }),
+                ("deleteline", [{ start("ab cd\nef gh", carets: [3, 9]) },
+                                { text.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:))) }],
+                 { doc.mutableString == "ab \nef " && heads() == [3, 7] && indexOK() }),
+                // Page Down (the real key) and the other scroll commands scroll without collapsing.
+                ("scroll", [{
+                    start(String(repeating: "line\n", count: 400), carets: [0, 5])
+                    text.scrollRangeToVisible(NSRange(location: 0, length: 0))
+                }, { key("\u{F72D}", code: 121, flags: .function) },
+                   { text.doCommand(by: #selector(NSResponder.scrollLineDown(_:))) },
+                   { text.doCommand(by: #selector(NSResponder.scrollToEndOfDocument(_:))) }],
+                 { heads() == [0, 5] && text.visibleRect.minY > 0 }),
+                ("scroll", [{ text.doCommand(by: #selector(NSResponder.scrollToBeginningOfDocument(_:))) },
+                            { text.doCommand(by: #selector(NSResponder.scrollPageDown(_:))) },
+                            { text.doCommand(by: #selector(NSResponder.scrollPageUp(_:))) },
+                            { text.doCommand(by: #selector(NSResponder.scrollLineUp(_:))) },
+                            { text.doCommand(by: #selector(NSResponder.centerSelectionInVisibleArea(_:))) }],
+                 { heads() == [0, 5] }),
+                // Copy and Cut with every caret empty: disabled, and nothing happens.
+                ("copyempty", [{
+                    start("ab\ncd", carets: [0, 3])
+                    pasteboard.clearContents()
+                    pasteboard.setString("keep", forType: .string)
+                }, { text.copy(nil) }, { text.cut(nil) }],
+                 {
+                     let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+                     let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+                     return !text.validateMenuItem(copyItem) && !text.validateMenuItem(cutItem)
+                         && pasteboard.string(forType: .string) == "keep" && doc.mutableString == "ab\ncd"
+                         && heads() == [0, 3]
+                 }),
+                // ⌘D from an empty caret matches whole words: "foobar" and "xfoo" are skipped.
+                ("wholeword", [{ start("foo foobar xfoo foo", carets: [1]) },
+                               { command(.cursorAddNextMatch) }, { command(.cursorAddNextMatch) },
+                               { key("x", code: 7) }],
+                 { doc.mutableString == "x foobar xfoo x" && heads() == [1, 15] }),
+                ("wholeword", [{ start("id = width + valid(id)", carets: [1]) },
+                               { command(.cursorSelectAllMatches) }, { key("k", code: 40) }],
+                 { doc.mutableString == "k = width + valid(k)" }),
+                // An add command while composing in single-cursor mode commits the marked text first, with
+                // NSTextView's own undo; undo then goes back to the start text exactly.
+                ("imeadd", [{ start("ab\ncd", carets: [1]) }, { mark("\u{B4}") }, { command(.cursorAddBelow) },
+                            { key("Y", code: 16) }],
+                 { doc.mutableString == "a\u{B4}Yb\ncdY" && heads() == [3, 8] && !text.hasMarkedText() }),
+                ("imeadd", [{ undoAll() }],
+                 { doc.mutableString == "ab\ncd" && !text.hasMarkedText() && indexOK() }),
+                // The same in multi-cursor mode: the marked text is committed at the primary with its own step.
+                ("imeaddmulti", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) }, { mark("\u{B4}") },
+                                 { command(.cursorAddBelow) }, { undoAll() }],
+                 { doc.mutableString == "ab\ncd\nef" && !text.hasMarkedText() && indexOK() }),
+                // ⌥-click while composing in single-cursor mode (a mouse-up is queued so the click ends at once).
+                ("imeclick", [{ start("ab\ncd", carets: [1]) }, { mark("\u{B4}") }, {
+                    guard let lm = text.layoutManager, let tc = text.textContainer else { return }
+                    let glyph = lm.glyphIndexForCharacter(at: 5)
+                    let r = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tc)
+                    let o = text.textContainerOrigin
+                    let p = text.convert(NSPoint(x: r.minX + o.x + 1, y: r.midY + o.y), to: nil)
+                    @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                        NSEvent.mouseEvent(with: type, location: p, modifierFlags: .option,
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                           clickCount: 1, pressure: 1)!
+                    }
+                    NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+                    text.mouseDown(with: mouse(.leftMouseDown))
+                }, { key("Y", code: 16) }, { undoAll() }],
+                 { doc.mutableString == "ab\ncd" && !text.hasMarkedText() && indexOK() }),
+                // Composition cancelled (marked text set to "") over selections: undo still restores the start.
+                ("imecancel", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) },
+                               { text.setCarets(CaretSet([Caret(anchor: 1, head: 3), Caret(anchor: 5, head: 7)], primary: 1)) },
+                               { mark("\u{B4}") }, { mark("") }],
+                 { doc.mutableString == "Xab\nX\nef" && heads() == [3, 5] && !text.hasMarkedText() }),
+                ("imecancel", [{ undoAll() }], { doc.mutableString == "ab\ncd\nef" && indexOK() }),
+                // Composition ended by unmarkText: committed at the primary with its own undo step.
+                ("imeunmark", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) },
+                               { text.setCarets(CaretSet([Caret(anchor: 1, head: 3), Caret(anchor: 5, head: 7)], primary: 1)) },
+                               { mark("\u{B4}") }, { text.unmarkText() }, { key("Y", code: 16) }],
+                 { doc.mutableString == "XY\nX\u{B4}Y\nef" && heads() == [2, 6] && !text.hasMarkedText() }),
+                ("imeunmark", [{ undoAll() }], { doc.mutableString == "ab\ncd\nef" && indexOK() }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),

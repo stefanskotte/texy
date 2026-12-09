@@ -116,10 +116,10 @@ struct MultiCursorTests {
 
     @Test func pasteDistributesOneLinePerCaret() {
         let s = CaretSet([Caret(0), Caret(3)], primary: 0)!
-        #expect(apply(MultiCursor.paste("1\n2\n", at: s, in: "ab\ncd"), to: "ab\ncd") == "1ab\n2cd")
-        #expect(apply(MultiCursor.paste("1\n2\n3", at: s, in: "ab\ncd"), to: "ab\ncd") == "1\n2\n3ab\n1\n2\n3cd")
-        #expect(apply(MultiCursor.paste("1\r\n2", at: s, in: "ab\ncd"), to: "ab\ncd") == "1ab\n2cd")
-        #expect(apply(MultiCursor.paste("1\r2", at: s, in: "ab\ncd"), to: "ab\ncd") == "1ab\n2cd")
+        #expect(apply(MultiCursor.paste("1\n2\n", at: s, in: "ab\ncd")!, to: "ab\ncd") == "1ab\n2cd")
+        #expect(apply(MultiCursor.paste("1\n2\n3", at: s, in: "ab\ncd")!, to: "ab\ncd") == "1\n2\n3ab\n1\n2\n3cd")
+        #expect(apply(MultiCursor.paste("1\r\n2", at: s, in: "ab\ncd")!, to: "ab\ncd") == "1ab\n2cd")
+        #expect(apply(MultiCursor.paste("1\r2", at: s, in: "ab\ncd")!, to: "ab\ncd") == "1ab\n2cd")
     }
 
     @Test func copyJoinsSelectionsSkippingEmpty() {
@@ -140,5 +140,14 @@ struct MultiCursorTests {
         // Range 2..6 replaced by 1 unit (change -3): caret 3 is inside, caret 9 shifts.
         let shifted = s.shiftedForEdit(at: NSRange(location: 2, length: 4), changeInLength: -3)
         #expect(shifted.carets.map(\.head) == [0, 3, 6])
+    }
+
+    @Test func pastePastTheSizeCapIsRefused() {
+        let doc = String(repeating: "a", count: 1_000) as NSString
+        let set = CaretSet((0..<1_000).map { Caret($0) }, primary: 0)!
+        let clip = String(repeating: "x", count: MultiCursor.pasteLimit / 1_000 + 1)
+        #expect(MultiCursor.paste(clip, at: set, in: doc) == nil)
+        let small = String(repeating: "x", count: MultiCursor.pasteLimit / 1_000)
+        #expect(MultiCursor.paste(small, at: set, in: doc) != nil)
     }
 }

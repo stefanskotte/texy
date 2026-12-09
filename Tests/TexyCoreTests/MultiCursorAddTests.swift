@@ -13,12 +13,48 @@ struct MultiCursorAddTests {
         let three = MultiCursor.addNextMatch(two, in: t)!
         #expect(MultiCursor.addNextMatch(three, in: t) == nil)  // all three taken
     }
-    @Test func selectAllMatchesFromWord() {
-        let t = "foo bar foo foofoo" as NSString
+    @Test func selectAllMatchesFromWordMatchesWholeWordsOnly() {
+        // From an empty caret: "foofoo" holds no whole-word "foo".
+        let t = "foo bar foo foofoo foo" as NSString
         let s = MultiCursor.selectAllMatches(CaretSet([Caret(9)], primary: 0)!, in: t)!
         #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3),
-                                          NSRange(location: 12, length: 3), NSRange(location: 15, length: 3)])
+                                          NSRange(location: 19, length: 3)])
         #expect(s.primary == 1)
+        #expect(s.wholeWord)
+    }
+    @Test func selectAllMatchesFromUserSelectionMatchesInsideWords() {
+        let t = "foo bar foo foofoo" as NSString
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 3)], primary: 0)!, in: t)!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3),
+                                          NSRange(location: 12, length: 3), NSRange(location: 15, length: 3)])
+        #expect(!s.wholeWord)
+    }
+    @Test func selectAllMatchesOnIdLeavesWidthAndValidAlone() {
+        let t = "id = width + valid(id)" as NSString
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(1)], primary: 0)!, in: t)!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 2), NSRange(location: 19, length: 2)])
+    }
+    @Test func nextMatchFromEmptyCaretSkipsInWordMatches() {
+        let t = "foo foobar foo xfoo foo_ foo" as NSString
+        let word = MultiCursor.addNextMatch(CaretSet([Caret(1)], primary: 0)!, in: t)!
+        #expect(word.wholeWord)
+        let two = MultiCursor.addNextMatch(word, in: t)!
+        #expect(two.carets.last!.range == NSRange(location: 11, length: 3))
+        let three = MultiCursor.addNextMatch(two, in: t)!
+        #expect(three.carets.last!.range == NSRange(location: 25, length: 3))
+        #expect(three.wholeWord)
+        #expect(MultiCursor.addNextMatch(three, in: t) == nil)
+    }
+    @Test func nextMatchFromUserSelectionMatchesInsideWords() {
+        let s = MultiCursor.addNextMatch(CaretSet([Caret(anchor: 0, head: 3)], primary: 0)!, in: "foo foobar")!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 4, length: 3)])
+    }
+    @Test func wholeWordSurvivesAddingAndDropsOnMoveAndEdit() {
+        var s = CaretSet([Caret(anchor: 0, head: 3)], primary: 0)!
+        s.wholeWord = true
+        #expect(s.adding(Caret(5))!.wholeWord)
+        #expect(!MultiCursor.move(s, .right, extend: false, in: "foo bar").wholeWord)
+        #expect(!MultiCursor.insert("x", at: s, in: "foo bar").carets.wholeWord)
     }
     @Test func selectAllMatchesNonOverlapping() {
         let s = MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 2)], primary: 0)!, in: "aaaaa")!

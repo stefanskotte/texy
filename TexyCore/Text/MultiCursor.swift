@@ -34,6 +34,9 @@ public struct CaretSet: Equatable, Sendable {
     public private(set) var carets: [Caret]
     /// Index of the primary caret (the last one added) in `carets`.
     public private(set) var primary: Int
+    /// The primary's selection came from expanding an empty caret to its word (⌘D, ⌃⌘G): adding
+    /// matches then takes whole words only. Kept by `adding`; any set built anew (moves, edits) drops it.
+    public var wholeWord: Bool = false
 
     /// Sorts and merges `carets`. `primary` indexes the input array. Returns nil when the input is empty,
     /// `primary` is out of range, or there are more than `limit` carets.
@@ -65,7 +68,9 @@ public struct CaretSet: Equatable, Sendable {
 
     /// Adds `caret` as the new primary. Returns nil when the set is at the limit.
     public func adding(_ caret: Caret) -> CaretSet? {
-        CaretSet(carets + [caret], primary: carets.count)
+        var grown = CaretSet(carets + [caret], primary: carets.count)
+        grown?.wholeWord = wholeWord
+        return grown
     }
 
     /// For an edit made outside the model: `range` was replaced by text that changed the length by
@@ -135,11 +140,19 @@ public enum MultiCursor {
 
     /// Pastes `clip`. When it has exactly one line per caret, each caret gets its own line; otherwise
     /// every caret gets the whole clip.
-    public static func paste(_ clip: String, at set: CaretSet, in doc: NSString) -> MultiEdit {
+    /// The most UTF-16 units one paste may insert, summed over the carets (64 Mi).
+    public static let pasteLimit = 64 * 1024 * 1024
+
+    /// Nil (the app beeps) when the text inserted at all carets together would pass `pasteLimit`.
+    public static func paste(_ clip: String, at set: CaretSet, in doc: NSString) -> MultiEdit? {
         let lines = splitLines(clip)
         if set.carets.count > 1, lines.count == set.carets.count {
-            return replacing(set, with: lines)
+            // Each line is shorter than the clip, so this sum stays below the cap's check below.
+            let total = lines.reduce(0) { $0 + ($1 as NSString).length }
+            return total > pasteLimit ? nil : replacing(set, with: lines)
         }
+        // Divided rather than multiplied, so a huge clip cannot overflow.
+        guard (clip as NSString).length <= pasteLimit / set.carets.count else { return nil }
         return insert(clip, at: set, in: doc)
     }
 
@@ -158,6 +171,22 @@ public enum MultiCursor {
             if r.length > 0 || r.location >= doc.length { return r }
             let end = unitEnd(after: r.location, in: doc)
             return NSRange(location: r.location, length: end - r.location)
+        }
+    }
+
+    /// ⌥⌫, ⌥⌦, ⌘⌫, ⌃K: a selection deletes itself; an empty caret deletes from its head to where `motion`
+    /// would take it. At a line's edge, `.lineStart` and `.lineEnd` take the line break instead (as
+    /// NSTextView's ⌘⌫ and ⌃K do), so the lines join. Nil when nothing would be deleted.
+    public static func deleteTo(_ motion: CaretMotion, at set: CaretSet, in doc: NSString) -> MultiEdit? {
+        deleting(set) { caret in
+            if !caret.isEmpty { return caret.range }
+            let head = caret.head
+            var target = moving(caret, motion, extend: true, in: doc).head
+            if target == head {
+                if motion == .lineStart, head > 0 { target = unitStart(before: head, in: doc) }
+                if motion == .lineEnd, head < doc.length { target = unitEnd(after: head, in: doc) }
+            }
+            return NSRange(location: min(head, target), length: abs(target - head))
         }
     }
 
@@ -341,8 +370,9 @@ extension MultiCursor {
 // MARK: Adding carets
 
 extension MultiCursor {
-    /// Cmd-D. An empty primary caret selects its word. Otherwise adds the next occurrence of the primary's
-    /// text, searching forward from the last caret and wrapping once. Nil when nothing new is found.
+    /// Cmd-D. An empty primary caret selects its word (and sets `wholeWord`). Otherwise adds the next
+    /// occurrence of the primary's text, searching forward from the last caret and wrapping once; with
+    /// `wholeWord` only occurrences that are whole words count. Nil when nothing new is found.
     public static func addNextMatch(_ set: CaretSet, in doc: NSString) -> CaretSet? {
         let primary = set.primaryCaret
         if primary.isEmpty { return selectingWord(of: set, in: doc) }
@@ -364,6 +394,10 @@ extension MultiCursor {
                     searchStart = max(found.location + 1, NSMaxRange(blocker.range))
                     continue
                 }
+                if set.wholeWord, !isWholeWord(found, in: doc) {
+                    searchStart = found.location + 1
+                    continue
+                }
                 return set.adding(Caret(anchor: found.location, head: NSMaxRange(found)))
             }
         }
@@ -375,12 +409,14 @@ extension MultiCursor {
         guard let word = wordRange(at: set.primaryCaret.head, in: doc) else { return nil }
         var carets = set.carets
         carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
-        return CaretSet(carets, primary: set.primary)
+        var out = CaretSet(carets, primary: set.primary)
+        out?.wholeWord = true
+        return out
     }
 
     /// Select All Matches. An empty primary first takes its word (nil with no word). Then every literal,
     /// case-sensitive, non-overlapping match of the primary's text in the whole document joins the
-    /// existing carets. When the primary was empty and nothing else matches, the word-selected set is
+    /// existing carets; with `wholeWord` (set by taking the word) only matches that are whole words. When the primary was empty and nothing else matches, the word-selected set is
     /// returned. Nil when a non-empty primary finds nothing new, or when the result would pass the limit.
     public static func selectAllMatches(_ set: CaretSet, in doc: NSString) -> CaretSet? {
         var base = set
@@ -402,13 +438,19 @@ extension MultiCursor {
                 searchStart = max(found.location + 1, NSMaxRange(blocker.range))
                 continue
             }
+            if base.wholeWord, !isWholeWord(found, in: doc) {
+                searchStart = found.location + 1
+                continue
+            }
             carets.append(Caret(anchor: found.location, head: NSMaxRange(found)))
             added += 1
             if carets.count > CaretSet.limit { return nil }
             searchStart = NSMaxRange(found)
         }
         guard added > 0 else { return expanded ? base : nil }
-        return CaretSet(carets, primary: base.primary)
+        var out = CaretSet(carets, primary: base.primary)
+        out?.wholeWord = base.wholeWord
+        return out
     }
 
     /// For each selection, an empty caret at the end of every line it touches (at the selection's end on
@@ -540,6 +582,13 @@ extension MultiCursor {
         }
         while hi < doc.length, isWord(at: hi, in: doc) { hi = unitEnd(after: hi, in: doc) }
         return NSRange(location: lo, length: hi - lo)
+    }
+
+    /// Whether `range` is not preceded or followed by a word character.
+    public static func isWholeWord(_ range: NSRange, in doc: NSString) -> Bool {
+        if range.location > 0, isWord(at: unitStart(before: range.location, in: doc), in: doc) { return false }
+        let end = NSMaxRange(range)
+        return end >= doc.length || !isWord(at: end, in: doc)
     }
 
     /// A caret whose range overlaps `range`. Carets are sorted and disjoint, so this is a binary search.

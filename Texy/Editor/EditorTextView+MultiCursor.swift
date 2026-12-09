@@ -418,8 +418,9 @@ extension EditorTextView {
 
     override func paste(_ sender: Any?) {
         guard let set = carets else { return super.paste(sender) }
-        guard canEditMulti, let clip = multiPasteboard.string(forType: .string) else { return NSSound.beep() }
-        applyMultiEdit(MultiCursor.paste(clip, at: set, in: document), actionName: "Paste")
+        guard canEditMulti, let clip = multiPasteboard.string(forType: .string),
+              let edit = MultiCursor.paste(clip, at: set, in: document) else { return NSSound.beep() }
+        applyMultiEdit(edit, actionName: "Paste")
     }
 
     /// NSTextView enables Copy and Cut from the native selection (the primary) only; another caret may

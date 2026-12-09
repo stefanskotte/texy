@@ -251,3 +251,86 @@ public enum MultiCursor {
         return lines
     }
 }
+
+public enum CaretMotion: Sendable {
+    case left, right, up, down, wordLeft, wordRight, lineStart, lineEnd, documentStart, documentEnd
+}
+
+extension MultiCursor {
+    /// Moves every caret. With `extend` only the head moves. Vertical moves keep a goal column.
+    /// Cost is proportional to the carets and the lines they touch.
+    public static func move(_ set: CaretSet, _ motion: CaretMotion, extend: Bool, in doc: NSString) -> CaretSet {
+        let moved = set.carets.map { moving($0, motion, extend: extend, in: doc) }
+        return CaretSet(moved, primary: set.primary)!
+    }
+
+    private static func moving(_ caret: Caret, _ motion: CaretMotion, extend: Bool, in doc: NSString) -> Caret {
+        var goal: Int?
+        var head = caret.head
+        switch motion {
+        case .left:
+            if !extend, !caret.isEmpty { head = caret.range.location }
+            else if head > 0 { head = unitStart(before: head, in: doc) }
+        case .right:
+            if !extend, !caret.isEmpty { head = NSMaxRange(caret.range) }
+            else if head < doc.length { head = unitEnd(after: head, in: doc) }
+        case .up, .down:
+            let start = LineCommands.lineStart(in: doc, at: head)
+            let column = caret.goalColumn ?? head - start
+            goal = column
+            if motion == .up {
+                if start == 0 { head = 0; goal = nil } else {
+                    let prev = LineCommands.previousLineStart(in: doc, before: start)
+                    head = clamped(prev, column, in: doc)
+                }
+            } else {
+                let next = LineCommands.lineEnd(in: doc, from: head)
+                if next >= doc.length, LineCommands.contentEnd(in: doc, from: head) >= doc.length {
+                    head = doc.length
+                    goal = nil
+                } else {
+                    head = clamped(next, column, in: doc)
+                }
+            }
+        case .wordLeft:
+            while head > 0 {
+                let s = unitStart(before: head, in: doc)
+                if isWord(at: s, in: doc) { break }
+                head = s
+            }
+            while head > 0 {
+                let s = unitStart(before: head, in: doc)
+                if !isWord(at: s, in: doc) { break }
+                head = s
+            }
+        case .wordRight:
+            while head < doc.length, !isWord(at: head, in: doc) { head = unitEnd(after: head, in: doc) }
+            while head < doc.length, isWord(at: head, in: doc) { head = unitEnd(after: head, in: doc) }
+        case .lineStart:
+            head = LineCommands.lineStart(in: doc, at: head)
+        case .lineEnd:
+            head = LineCommands.contentEnd(in: doc, from: head)
+        case .documentStart:
+            head = 0
+        case .documentEnd:
+            head = doc.length
+        }
+        var out = extend ? Caret(anchor: caret.anchor, head: head) : Caret(head)
+        out.goalColumn = goal
+        return out
+    }
+
+    /// `lineStart + column`, limited to the line's content and snapped down to a character boundary.
+    private static func clamped(_ lineStart: Int, _ column: Int, in doc: NSString) -> Int {
+        let end = LineCommands.contentEnd(in: doc, from: lineStart)
+        let target = min(lineStart + column, end)
+        return target < doc.length ? doc.rangeOfComposedCharacterSequence(at: target).location : target
+    }
+
+    /// Whether the character starting at `offset` is a letter, digit or "_".
+    private static func isWord(at offset: Int, in doc: NSString) -> Bool {
+        let range = doc.rangeOfComposedCharacterSequence(at: offset)
+        guard let scalar = doc.substring(with: range).unicodeScalars.first else { return false }
+        return scalar == "_" || CharacterSet.alphanumerics.contains(scalar)
+    }
+}

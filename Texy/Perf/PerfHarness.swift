@@ -24,6 +24,8 @@ import TexyCore
 /// - `refuse:<path>`: opens the file and reports whether a tab was added (it must not be).
 /// - `idle:<seconds>:<png>`: launches (restoring the session in `TEXY_SUPPORT_DIR`), waits, then
 ///   reports whether the launch page is still in front and writes the window's content to a PNG.
+/// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text,
+///   Esc), through the real key path where it matters; prints `multicheck=ok` or `multicheck=fail:<step>`.
 /// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
 /// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
 @MainActor
@@ -59,6 +61,7 @@ enum PerfHarness {
         case "idle": idle(seconds: Double(parts[1]) ?? 5, png: parts[safe: 2])
         case "hscroll": open(parts[1]) { tab in hscroll(tab) }
         case "snapshot": open(parts[1]) { _ in snapshot(to: parts[2]) }
+        case "multicheck": multicheck()
         default: fatalError("unknown TEXY_PERF scenario \(spec)")
         }
     }
@@ -201,6 +204,97 @@ enum PerfHarness {
         }
         // A moment for the jump to the end to lay out, so the first sample is a keystroke, not the jump.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { next() } }
+    }
+
+    /// Multi-cursor editing checks. Each step sets its own text and carets, acts (sub-actions a run-loop
+    /// turn apart, so each keystroke is its own event and undo group), then checks text and carets.
+    private static func multicheck() {
+        let tab = wc.newTab()
+        whenFrame({ tab.view != nil }) {
+            guard let text = tab.view?.text, let window = wc.window else { return fail("setup") }
+            window.makeFirstResponder(text)
+            let doc = tab.storage
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("dk.enhance-it.texy.multicheck"))
+            text.pasteboardOverride = pasteboard
+
+            func start(_ string: String, carets offsets: [Int]) {
+                text.setCarets(nil)
+                doc.replaceCharacters(in: NSRange(location: 0, length: doc.length),
+                                      with: NSAttributedString(string: string, attributes: text.typingAttributes))
+                text.breakUndoCoalescing()
+                tab.undoManager.removeAllActions()
+                text.setCarets(CaretSet(offsets.map { Caret($0) }, primary: offsets.count - 1))
+            }
+            func key(_ chars: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil,
+                                             characters: chars, charactersIgnoringModifiers: chars,
+                                             isARepeat: false, keyCode: code)!
+                NSApp.sendEvent(event)
+            }
+            func heads() -> [Int]? { text.carets?.carets.map(\.head) }
+
+            typealias Step = (name: String, actions: [@MainActor () -> Void], check: @MainActor () -> Bool)
+            let steps: [Step] = [
+                ("type", [{ start("ab\ncd\nef", carets: [0, 3, 6]) }, { key("X", code: 7) }, { key("Y", code: 16) }],
+                 { doc.mutableString == "XYab\nXYcd\nXYef" && heads() == [2, 7, 12] }),
+                // ⌘Z's menu action, sent up the responder chain from the editor as the menu would (a
+                // synthesized ⌘Z key event finds no key window when the app was launched in the background).
+                ("undo", [{ _ = text.tryToPerform(Selector(("undo:")), with: nil) }],
+                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil }),
+                ("undo", [{ key("Z", code: 6) }],
+                 { doc.mutableString == "Zab\ncd\nef" && text.carets == nil }),
+                ("delete", [{ start("ab\ncd\nef", carets: [1, 4, 7]) }, { key("\u{7F}", code: 51) }],
+                 { doc.mutableString == "b\nd\nf" && heads() == [0, 2, 4] }),
+                ("paste", [{
+                    start("b\nd\nf", carets: [0, 2, 4])
+                    pasteboard.clearContents()
+                    pasteboard.setString("1\n2\n3", forType: .string)
+                }, { text.paste(nil) }],
+                 { doc.mutableString == "1b\n2d\n3f" && heads() == [1, 4, 7] }),
+                ("marked", [{ start("ab\ncd\nef", carets: [0, 3]) }, {
+                    text.setMarkedText("\u{B4}", selectedRange: NSRange(location: 1, length: 0),
+                                       replacementRange: NSRange(location: NSNotFound, length: 0))
+                }, {
+                    text.insertText("\u{E9}", replacementRange: NSRange(location: NSNotFound, length: 0))
+                }],
+                 { doc.mutableString == "\u{E9}ab\n\u{E9}cd\nef" && heads() == [1, 5] && !text.hasMarkedText() }),
+                ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
+                         { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
+                 { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),
+            ]
+
+            var index = 0, action = 0
+            @MainActor func next() {
+                guard index < steps.count else {
+                    pasteboard.releaseGlobally()
+                    print("perf multicheck=ok")
+                    return finish()
+                }
+                let step = steps[index]
+                if action < step.actions.count {
+                    step.actions[action]()
+                    action += 1
+                } else {
+                    guard step.check() else {
+                        print("multicheck \(step.name): text=\(String(reflecting: doc.string)) carets=\(String(describing: heads())) sel=\(text.selectedRange())")
+                        pasteboard.releaseGlobally()
+                        return fail(step.name)
+                    }
+                    index += 1
+                    action = 0
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { next() } }
+            }
+            next()
+        }
+    }
+
+    private static func fail(_ step: String) {
+        print("perf multicheck=fail:\(step)")
+        fflush(stdout)
+        exit(1)
     }
 
     private static func scroll(_ tab: Tab) {

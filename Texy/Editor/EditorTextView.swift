@@ -1,4 +1,5 @@
 import AppKit
+import TexyCore
 
 /// The plain-text editor view. Draws the current-line highlight under the text and records its
 /// first draw so startup can be timed to a real editor frame.
@@ -10,7 +11,9 @@ final class EditorTextView: NSTextView {
     /// While the tab's text is loading: no undo or redo (a step applied now would be overwritten
     /// when the text arrives), and nothing is recorded.
     var blocksUndo = false
-    override var undoManager: UndoManager? { blocksUndo ? nil : documentUndoManager ?? super.undoManager }
+    override var undoManager: UndoManager? {
+        blocksUndo || suppressesNativeUndo ? nil : documentUndoManager ?? super.undoManager
+    }
 
     /// Line-command settings: what Indent inserts, the width Outdent removes, and the line break a
     /// duplicated last line gets.
@@ -26,12 +29,30 @@ final class EditorTextView: NSTextView {
     /// A keystroke or mouse click in the editor.
     var onUserInput: (() -> Void)?
 
+    // MARK: Multiple cursors (state; behaviour in EditorTextView+MultiCursor.swift)
+
+    /// All carets while there is more than one; nil in single-cursor mode (the native selection is
+    /// the only caret). Change it only through `setCarets`.
+    var carets: CaretSet?
+    /// Observer and undo run of multi-cursor mode; nil in single-cursor mode.
+    var multiCursor: MultiCursorSession?
+    /// Selection changes made by `setCarets`, edits made by `applyMultiEdit`, and marked-text edits
+    /// at the primary don't leave multi-cursor mode.
+    var applyingCarets = false
+    var applyingMultiEdit = false
+    var editingMarkedText = false
+    /// While set, NSTextView records no undo of its own (multi-cursor edits register their own).
+    var suppressesNativeUndo = false
+    /// Multi-cursor copy, cut and paste use this pasteboard instead of the general one (checks).
+    var pasteboardOverride: NSPasteboard?
+
     override func keyDown(with event: NSEvent) {
         onUserInput?()
         super.keyDown(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
+        if carets != nil { collapseCarets() }
         onUserInput?()
         super.mouseDown(with: event)
     }
@@ -153,22 +174,28 @@ final class EditorTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if carets != nil { drawExtraCarets(in: dirtyRect) }
         hasDrawn = true
     }
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let color = currentLineColor, let lineRect = currentLineRect() else { return }
-        lastLineRect = lineRect
-        guard lineRect.intersects(rect) else { return }
-        color.setFill()
-        lineRect.intersection(rect).fill()
+        if let color = currentLineColor, let lineRect = currentLineRect() {
+            lastLineRect = lineRect
+            if lineRect.intersects(rect) {
+                color.setFill()
+                lineRect.intersection(rect).fill()
+            }
+        }
+        if carets != nil { drawExtraSelections(in: rect) }
     }
 
     /// The highlight rect last computed, so a selection change can invalidate it without layout.
     private var lastLineRect: NSRect?
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        // A selection change multi-cursor mode didn't make (a click, the find bar, Go to Line) leaves it.
+        if carets != nil, !applyingCarets, !applyingMultiEdit, !editingMarkedText { dropCarets() }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         guard currentLineColor != nil else { return }
         // Layout (and glyph generation) is not allowed while the storage is mid-edit (the layout
@@ -258,7 +285,7 @@ final class EditorTextView: NSTextView {
         return NSRect(x: bounds.minX, y: fragment.minY + origin.y, width: bounds.width, height: fragment.height)
     }
 
-    private func isLineTerminator(at index: Int) -> Bool {
+    func isLineTerminator(at index: Int) -> Bool {
         guard let s: NSString = textStorage?.mutableString, index >= 0, index < s.length else { return false }
         let c = s.character(at: index)
         return c == 0x0A || c == 0x0D

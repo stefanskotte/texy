@@ -7,6 +7,27 @@
     <language>en</language>
     <!-- releases: newest first, added by scripts/publish-release.sh -->
     <item>
+      <title>Texy 0.1.2</title>
+      <pubDate>Wed, 09 Dec 2026 12:12:19 GMT</pubDate>
+      <sparkle:version>0.1.2</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.2</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<p dir="auto">Multiple cursors, Sublime Text and VS Code style.</p>
+<ul dir="auto">
+<li>⌥-click adds a cursor; ⌥-drag makes a column of cursors or selections (tab-aware).</li>
+<li>⌥⌘↑ / ⌥⌘↓ (or ⌃⇧↑ / ⌃⇧↓) add a cursor above or below.</li>
+<li>⌘D adds the next match, ⌃⌘G selects every match, ⌘⇧L splits a selection into lines. From a bare cursor they match whole words.</li>
+<li>Typing, deleting (including ⌥⌫ and ⌘⌫), arrows, copy, cut and paste work at every cursor. One undo takes back a whole typing run.</li>
+<li>Esc or a plain click goes back to one cursor. Up to 10,000 cursors.</li>
+<li>All the shortcuts can be changed in Settings → Key Bindings.</li>
+</ul>
+<p dir="auto">Startup and single-cursor typing are unchanged: measured startup 227 ms against 228 ms before. With 1,000 cursors in a million-row CSV, a keystroke takes about 28 ms.</p>
+<p dir="auto">Also: the buttons in Settings → General → Default app line up.</p>]]></description>
+      <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.2/Texy-0.1.2.dmg" length="3831489" type="application/x-apple-diskimage"
+                 sparkle:edSignature="RRib1v3rfOC6jY5uHGLlMzp3UnqKASy4o0AigAWGSPmsF/7o/jZPcCpDQI82QiSANOhyIiFCD4rTSccvCGHmCg=="/>
+    </item>
+    <item>
       <title>Texy 0.1.1</title>
       <pubDate>Tue, 08 Dec 2026 21:49:09 GMT</pubDate>
       <sparkle:version>0.1.1</sparkle:version>

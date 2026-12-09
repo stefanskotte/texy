@@ -323,8 +323,9 @@ extension EditorTextView {
         }
         guard canEditMulti else { return NSSound.beep() }
         let (wasEditing, wasSuppressing) = (editingMarkedText, suppressesNativeUndo)
-        if !wasEditing, replacementRange.location != NSNotFound {
-            // Reconversion: the input method marks text it chose, as insertText's replacement does.
+        if !wasEditing, !hasMarkedText(), replacementRange.location != NSNotFound {
+            // Reconversion: the input method marks text it chose, as insertText's replacement does. (Not
+            // mid-composition: some input methods pass a replacement range with every update.)
             collapseCarets()
             return super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         }

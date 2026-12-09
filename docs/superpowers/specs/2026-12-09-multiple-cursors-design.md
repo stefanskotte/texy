@@ -15,10 +15,12 @@ must cost nothing at startup and as little as possible while used.
   - **⌥-click** adds a cursor.
   - **⌥-drag** makes a column: a cursor on each line (zero-width drag), or a selection on each line.
   - **⌥⌘↑ / ⌥⌘↓** adds a cursor on the line above or below, at the same column.
-  - **⌘D** adds the next match of the newest selection. With an empty cursor, it first selects the word.
+  - **⌘D** adds the next match of the newest selection. With an empty cursor, it first selects the word,
+    and from then on only whole-word matches count (as in Sublime and VS Code); a selection the user made
+    matches anywhere.
   - **⌘⇧L** puts a cursor at the end of each line that the selection touches.
   - **⌃⌘G** (Select All Matches) selects every match of the newest selection at once. With an empty
-    cursor, it first takes the word under it. Past 10,000 matches it beeps and adds nothing. (Added
+    cursor, it first takes the word under it and matches whole words only. Past 10,000 matches it beeps and adds nothing. (Added
     2026-12-09 at the owner's request.)
   - **⌃⇧↑ / ⌃⇧↓** (Sublime's keys) are second defaults for add cursor above and below, next to ⌥⌘↑/↓.
   - All five go in the command catalog, so they can be rebound in Key Bindings and appear in the Edit
@@ -26,6 +28,9 @@ must cost nothing at startup and as little as possible while used.
 - **Editing at every cursor:**
   - typed text (including IME-committed text)
   - Delete and Forward Delete, which remove a whole composed character, and CRLF as one unit
+  - ⌥⌫ / ⌥⌦ (to the word edge), ⌘⌫ (to the line start) and ⌃K (to the line end); a cursor with a
+    selection deletes its selection
+  - Page Up/Down, Home/End and the other scroll commands scroll without collapsing the cursors
   - Return, which inserts the document's line break, and Tab, which inserts the indent unit
   - ←→↑↓, and the same with ⇧ to extend
   - ⌥←/⌥→ to jump by word, ⌘←/⌘→ to the line start and end, ⌘↑/⌘↓ to the document start and end
@@ -34,7 +39,8 @@ must cost nothing at startup and as little as possible while used.
     contribute nothing, unless every cursor is empty, in which case nothing happens.
   - **Cut:** copies the same way, then deletes the selections.
   - **Paste:** one clipboard line per cursor when the clipboard's line count equals the cursor count;
-    otherwise the whole clipboard goes in at each cursor.
+    otherwise the whole clipboard goes in at each cursor. A paste that would insert more than 64 Mi UTF-16
+    units in total beeps and does nothing.
 - **Undo:** a run of typing at all cursors undoes as one step, breaking where single-cursor typing breaks
   today (cursor movement, a click, any other command). Undo and redo restore the text. Afterwards there is
   one cursor or selection, covering the edited range.

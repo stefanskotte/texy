@@ -15,18 +15,38 @@ import Foundation
         #expect(km.primaryShortcut(for: .appAbout) == nil)
     }
 
+    @Test func multiCursorDefaults() {
+        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [])
+        #expect(km.command(for: combo("cmd+d")) == .cursorAddNextMatch)
+        #expect(km.command(for: combo("cmd+alt+up")) == .cursorAddAbove)
+        #expect(km.command(for: combo("cmd+alt+down")) == .cursorAddBelow)
+        #expect(km.command(for: combo("cmd+shift+l")) == .cursorSplitLines)
+        #expect(km.command(for: combo("ctrl+cmd+g")) == .cursorSelectAllMatches)
+        #expect(km.command(for: combo("ctrl+shift+up")) == .cursorAddAbove)
+        #expect(km.command(for: combo("ctrl+shift+down")) == .cursorAddBelow)
+    }
+
+    @Test func noDuplicateDefaultKeys() {
+        var owners: [KeyCombo: [CommandID]] = [:]
+        for spec in CommandCatalog.all {
+            for key in spec.defaultKeys { owners[key, default: []].append(spec.id) }
+        }
+        let duplicates = owners.filter { $0.value.count > 1 }
+        #expect(duplicates.isEmpty, "\(duplicates)")
+    }
+
     @Test func userBindingReplacesDefault() {
-        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [entry("cmd+shift+l", "line.duplicate")])
-        #expect(km.shortcuts[.lineDuplicate] == [combo("cmd+shift+l")])
+        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [entry("cmd+shift+y", "line.duplicate")])
+        #expect(km.shortcuts[.lineDuplicate] == [combo("cmd+shift+y")])
         #expect(km.command(for: combo("cmd+shift+d")) == nil)
-        #expect(km.command(for: combo("cmd+shift+l")) == .lineDuplicate)
+        #expect(km.command(for: combo("cmd+shift+y")) == .lineDuplicate)
         #expect(km.issues.isEmpty)
     }
 
     @Test func multipleEntriesForOneCommandAccumulate() {
         let km = Keymap.resolve(catalog: CommandCatalog.all, user: [
-            entry("cmd+shift+l", "line.duplicate"), entry("cmd+alt+l", "line.duplicate")])
-        #expect(km.shortcuts[.lineDuplicate] == [combo("cmd+shift+l"), combo("cmd+alt+l")])
+            entry("cmd+shift+y", "line.duplicate"), entry("cmd+alt+l", "line.duplicate")])
+        #expect(km.shortcuts[.lineDuplicate] == [combo("cmd+shift+y"), combo("cmd+alt+l")])
     }
 
     @Test func nullUnbinds() {
@@ -54,9 +74,9 @@ import Foundation
     }
 
     @Test func unknownCommandIsIssue() {
-        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [entry("cmd+shift+l", "nope.nothing")])
+        let km = Keymap.resolve(catalog: CommandCatalog.all, user: [entry("cmd+shift+y", "nope.nothing")])
         #expect(km.issues.count == 1)
-        #expect(km.command(for: combo("cmd+shift+l")) == nil)
+        #expect(km.command(for: combo("cmd+shift+y")) == nil)
         #expect(km.command(for: combo("cmd+shift+d")) == .lineDuplicate)
     }
 
@@ -100,7 +120,7 @@ import Foundation
 
     @Test func diffRoundTrips() {
         var desired = defaultsMap()
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.lineDuplicate] = [combo("cmd+shift+y")]
         desired[.agentOpen] = [combo("cmd+alt+j"), combo("cmd+shift+j")]
         desired[.lineDelete] = []
         desired[.viewToggleLineNumbers] = [combo("cmd+shift+k")]
@@ -143,9 +163,9 @@ import Foundation
 
     @Test func diffIsMinimalAndSorted() {
         var desired = Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.defaultKeys) })
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.lineDuplicate] = [combo("cmd+shift+y")]
         desired[.agentOpen] = [combo("cmd+alt+j")]
         let entries = Keymap.diff(catalog: CommandCatalog.all, desired: desired)
-        #expect(entries == [entry("cmd+alt+j", "agent.open"), entry("cmd+shift+l", "line.duplicate")])
+        #expect(entries == [entry("cmd+alt+j", "agent.open"), entry("cmd+shift+y", "line.duplicate")])
     }
 }

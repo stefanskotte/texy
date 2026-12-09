@@ -24,6 +24,23 @@ struct MenuLayoutTests {
         }
     }
 
+    @Test func editMenuHasMultiCursorSectionAfterLineCommands() {
+        let sections = MenuLayout.sections(for: .edit)
+        let lines = sections.firstIndex(of: [.lineDuplicate, .lineDelete, .lineMoveUp, .lineMoveDown])
+        let cursors = sections.firstIndex(of: [.cursorAddAbove, .cursorAddBelow, .cursorAddNextMatch, .cursorSelectAllMatches, .cursorSplitLines])
+        #expect(lines != nil)
+        #expect(cursors != nil)
+        if let lines, let cursors { #expect(cursors == lines + 1) }
+        let titles = Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.title) })
+        #expect(titles[.cursorAddAbove] == "Add Cursor Above")
+        #expect(titles[.cursorAddBelow] == "Add Cursor Below")
+        #expect(titles[.cursorAddNextMatch] == "Add Next Match")
+        #expect(titles[.cursorSelectAllMatches] == "Select All Matches")
+        #expect(titles[.cursorSplitLines] == "Split Selection into Lines")
+        #expect(CommandID.cursorSplitLines.rawValue == "cursor.splitIntoLines")
+        #expect(CommandID.cursorAddNextMatch.rawValue == "cursor.addNextMatch")
+    }
+
     @Test func noEmptySections() {
         for group in MenuLayout.groups {
             #expect(MenuLayout.sections(for: group).allSatisfy { !$0.isEmpty })

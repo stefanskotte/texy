@@ -31,6 +31,11 @@ public struct CommandID: RawRepresentable, Hashable, Sendable, Codable {
     public static let lineDelete = CommandID("line.delete")
     public static let lineMoveUp = CommandID("line.moveUp")
     public static let lineMoveDown = CommandID("line.moveDown")
+    public static let cursorAddAbove = CommandID("cursor.addAbove")
+    public static let cursorAddBelow = CommandID("cursor.addBelow")
+    public static let cursorAddNextMatch = CommandID("cursor.addNextMatch")
+    public static let cursorSelectAllMatches = CommandID("cursor.selectAllMatches")
+    public static let cursorSplitLines = CommandID("cursor.splitIntoLines")
     public static let editIndent = CommandID("edit.indent")
     public static let editOutdent = CommandID("edit.outdent")
     public static let findFind = CommandID("find.find")
@@ -118,6 +123,12 @@ public enum CommandCatalog {
         CommandSpec(id: .lineDelete, title: "Delete Line", menu: .edit, defaultKeys: keys("cmd+shift+k")),
         CommandSpec(id: .lineMoveUp, title: "Move Line Up", menu: .edit, defaultKeys: keys("cmd+ctrl+up")),
         CommandSpec(id: .lineMoveDown, title: "Move Line Down", menu: .edit, defaultKeys: keys("cmd+ctrl+down")),
+        CommandSpec(id: .cursorAddAbove, title: "Add Cursor Above", menu: .edit, defaultKeys: keys("cmd+alt+up", "ctrl+shift+up")),
+        CommandSpec(id: .cursorAddBelow, title: "Add Cursor Below", menu: .edit, defaultKeys: keys("cmd+alt+down", "ctrl+shift+down")),
+        CommandSpec(id: .cursorAddNextMatch, title: "Add Next Match", menu: .edit, defaultKeys: keys("cmd+d")),
+        CommandSpec(id: .cursorSelectAllMatches, title: "Select All Matches", menu: .edit, defaultKeys: keys("ctrl+cmd+g")),
+        CommandSpec(id: .cursorSplitLines, title: "Split Selection into Lines", menu: .edit,
+                    defaultKeys: keys("cmd+shift+l")),
         CommandSpec(id: .editIndent, title: "Indent", menu: .edit, defaultKeys: keys("cmd+]")),
         CommandSpec(id: .editOutdent, title: "Outdent", menu: .edit, defaultKeys: keys("cmd+[")),
         CommandSpec(id: .findFind, title: "Find…", menu: .find, defaultKeys: keys("cmd+f")),

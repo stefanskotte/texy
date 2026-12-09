@@ -110,7 +110,7 @@ import Foundation
     }
 
     @Test func catalogContents() {
-        #expect(CommandCatalog.all.count == 58)
+        #expect(CommandCatalog.all.count == 63)
         #expect(spec(.windowMinimize)?.defaultKeys == [KeyCombo("cmd+m")!])
         #expect(spec(.windowToggleFullScreen)?.defaultKeys == [KeyCombo("ctrl+cmd+f")!])
         #expect(spec(.windowZoom)?.menu == .window)

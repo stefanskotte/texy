@@ -60,6 +60,89 @@ public struct LineIndex: Sendable, Equatable {
         length = text.length
     }
 
+    /// Updates the index after several replacements made as one edit (multiple carets). `replacements`
+    /// are ascending, non-overlapping and in the old text's coordinates; `text` is the new text. Only
+    /// the replaced text is rescanned, never the text between replacements; the line starts are
+    /// shifted in one pass, as `applyEdit` shifts those after its edit.
+    public mutating func applyEdits(_ replacements: [Replacement], in text: NSString) {
+        var total = 0
+        var previousEnd = 0
+        for r in replacements {
+            guard r.range.location >= previousEnd, NSMaxRange(r.range) <= length else {
+                self = LineIndex(text: text)
+                return
+            }
+            previousEnd = NSMaxRange(r.range)
+            total += (r.string as NSString).length - r.range.length
+        }
+        guard text.length == length + total else {
+            self = LineIndex(text: text)
+            return
+        }
+        guard !replacements.isEmpty else { return }
+
+        // A start s depends only on characters s-1 and s: for each replacement the starts in
+        // [loc, oldEnd] (old coordinates) are dropped and [loc, newEnd] (new coordinates) is rescanned.
+        // Replacements that touch share a window, so no start is scanned twice.
+        struct Window {
+            var first: Int, past: Int   // old indices of the starts it drops
+            var fresh: [Int]            // its starts in the new text
+            var shiftAfter: Int         // text delta of everything up to and including it
+            var moveAfter: Int          // index delta of everything up to and including it
+        }
+        var windows: [Window] = []
+        var next = 1          // old[0] == 0 is always kept
+        var delta = 0, move = 0
+        var i = 0
+        while i < replacements.count {
+            let loc = replacements[i].range.location
+            let newLoc = loc + delta
+            var oldEnd = NSMaxRange(replacements[i].range)
+            var windowDelta = (replacements[i].string as NSString).length - replacements[i].range.length
+            while i + 1 < replacements.count, replacements[i + 1].range.location <= oldEnd {
+                i += 1
+                oldEnd = NSMaxRange(replacements[i].range)
+                windowDelta += (replacements[i].string as NSString).length - replacements[i].range.length
+            }
+            let first = Self.lowerBound(lineStarts, max(loc, 1), from: next)
+            let past = Self.lowerBound(lineStarts, oldEnd + 1, from: first)
+            delta += windowDelta
+            let fresh = Self.scanStarts(in: text, from: max(newLoc, 1), through: oldEnd + delta)
+            move += fresh.count - (past - first)
+            windows.append(Window(first: first, past: past, fresh: fresh, shiftAfter: delta, moveAfter: move))
+            next = past
+            i += 1
+        }
+
+        // In place, no new array: the kept segment after window j moves by its `moveAfter` and its values
+        // shift by its `shiftAfter`. Segments moving right go right to left, the others left to right
+        // (a segment's destination can only overlap sources of segments moving the same way), then the
+        // fresh starts are written into the gaps.
+        let oldCount = lineStarts.count
+        if move > 0 { lineStarts.append(contentsOf: repeatElement(0, count: move)) }
+        lineStarts.withUnsafeMutableBufferPointer { b in
+            func segment(_ j: Int) -> Range<Int> {
+                windows[j].past..<(j + 1 < windows.count ? windows[j + 1].first : oldCount)
+            }
+            for j in windows.indices.reversed() where windows[j].moveAfter > 0 {
+                let (by, shift) = (windows[j].moveAfter, windows[j].shiftAfter)
+                for k in segment(j).reversed() { b[k + by] = b[k] + shift }
+            }
+            for j in windows.indices where windows[j].moveAfter <= 0 {
+                let (by, shift) = (windows[j].moveAfter, windows[j].shiftAfter)
+                for k in segment(j) { b[k + by] = b[k] + shift }
+            }
+            var moveBefore = 0
+            for w in windows {
+                var k = w.first + moveBefore
+                for s in w.fresh { b[k] = s; k += 1 }
+                moveBefore = w.moveAfter
+            }
+        }
+        if move < 0 { lineStarts.removeLast(-move) }
+        length = text.length
+    }
+
     /// Number of decimal digits in `n` (at least 1); sizes the line-number gutter.
     public static func digitCount(of n: Int) -> Int {
         var n = max(n, 0), digits = 1
@@ -69,8 +152,8 @@ public struct LineIndex: Sendable, Equatable {
 
     // MARK: Private
 
-    private static func lowerBound(_ a: [Int], _ value: Int) -> Int {
-        var lo = 0, hi = a.count
+    private static func lowerBound(_ a: [Int], _ value: Int, from start: Int = 0) -> Int {
+        var lo = start, hi = a.count
         while lo < hi {
             let mid = (lo + hi) / 2
             if a[mid] < value { lo = mid + 1 } else { hi = mid }

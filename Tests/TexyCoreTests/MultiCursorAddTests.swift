@@ -29,6 +29,24 @@ struct MultiCursorAddTests {
         let many = String(repeating: "x ", count: 10_001) as NSString
         #expect(MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 1)], primary: 0)!, in: many) == nil)
     }
+    @Test func selectAllMatchesUniqueWordIsSelected() {
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(5)], primary: 0)!, in: "foo bar baz")!
+        #expect(s.carets == [Caret(anchor: 4, head: 7)])
+        #expect(MultiCursor.selectAllMatches(CaretSet([Caret(3)], primary: 0)!, in: "a  b") != nil)
+        #expect(MultiCursor.selectAllMatches(CaretSet([Caret(2)], primary: 0)!, in: "a  b") == nil)
+    }
+    @Test func selectAllMatchesKeepsOtherCarets() {
+        let t = "foo bar foo\nxyz" as NSString
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(13), Caret(1)], primary: 1)!, in: t)!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3),
+                                          NSRange(location: 13, length: 0)])
+        #expect(s.carets[s.primary].range == NSRange(location: 0, length: 3))
+    }
+    @Test func selectAllMatchesAllowsExactlyTheLimit() {
+        let text = String(repeating: "x ", count: CaretSet.limit) as NSString
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 1)], primary: 0)!, in: text)
+        #expect(s?.carets.count == CaretSet.limit)
+    }
     @Test func nextMatchWraps() {
         let s = CaretSet([Caret(anchor: 8, head: 11)], primary: 0)!
         #expect(MultiCursor.addNextMatch(s, in: "foo bar foo")!.carets.count == 2)

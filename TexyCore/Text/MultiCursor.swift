@@ -345,12 +345,7 @@ extension MultiCursor {
     /// text, searching forward from the last caret and wrapping once. Nil when nothing new is found.
     public static func addNextMatch(_ set: CaretSet, in doc: NSString) -> CaretSet? {
         let primary = set.primaryCaret
-        if primary.isEmpty {
-            guard let word = wordRange(at: primary.head, in: doc) else { return nil }
-            var carets = set.carets
-            carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
-            return CaretSet(carets, primary: set.primary)
-        }
+        if primary.isEmpty { return selectingWord(of: set, in: doc) }
         guard set.carets.count < CaretSet.limit else { return nil }
         let needle = doc.substring(with: primary.range)
         let length = (needle as NSString).length
@@ -375,17 +370,23 @@ extension MultiCursor {
         return nil
     }
 
-    /// Select All Matches. An empty primary first takes its word. Then every literal, case-sensitive,
-    /// non-overlapping match of the primary's text in the whole document joins the existing carets. Nil
-    /// with no word, with nothing new to add, or when the result would pass the limit.
+    /// The set with its empty primary replaced by the word under or next to it. Nil with no word.
+    private static func selectingWord(of set: CaretSet, in doc: NSString) -> CaretSet? {
+        guard let word = wordRange(at: set.primaryCaret.head, in: doc) else { return nil }
+        var carets = set.carets
+        carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
+        return CaretSet(carets, primary: set.primary)
+    }
+
+    /// Select All Matches. An empty primary first takes its word (nil with no word). Then every literal,
+    /// case-sensitive, non-overlapping match of the primary's text in the whole document joins the
+    /// existing carets. When the primary was empty and nothing else matches, the word-selected set is
+    /// returned. Nil when a non-empty primary finds nothing new, or when the result would pass the limit.
     public static func selectAllMatches(_ set: CaretSet, in doc: NSString) -> CaretSet? {
         var base = set
-        let primary = set.primaryCaret
-        if primary.isEmpty {
-            guard let word = wordRange(at: primary.head, in: doc) else { return nil }
-            var carets = set.carets
-            carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
-            guard let selected = CaretSet(carets, primary: set.primary) else { return nil }
+        let expanded = set.primaryCaret.isEmpty
+        if expanded {
+            guard let selected = selectingWord(of: set, in: doc) else { return nil }
             base = selected
         }
         let needle = doc.substring(with: base.primaryCaret.range)
@@ -406,7 +407,7 @@ extension MultiCursor {
             if carets.count > CaretSet.limit { return nil }
             searchStart = NSMaxRange(found)
         }
-        guard added > 0 else { return nil }
+        guard added > 0 else { return expanded ? base : nil }
         return CaretSet(carets, primary: base.primary)
     }
 

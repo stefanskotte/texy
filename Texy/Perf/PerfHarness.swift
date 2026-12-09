@@ -362,6 +362,8 @@ enum PerfHarness {
                 ("selectall", [{ start("foo bar foo", carets: [1]) },
                                { command(.cursorSelectAllMatches) }, { key("x", code: 7) }],
                  { doc.mutableString == "x bar x" && heads() == [1, 7] && indexOK() }),
+                ("selectunique", [{ start("foo bar baz", carets: [5]) }, { command(.cursorSelectAllMatches) }],
+                 { text.carets == nil && text.selectedRange() == NSRange(location: 4, length: 3) }),
                 ("addbelow", [{ start("abc\nabc", carets: [1]) },
                               { command(.cursorAddBelow) },
                               { key("-", code: 27) }],

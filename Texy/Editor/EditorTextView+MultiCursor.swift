@@ -12,6 +12,8 @@ final class MultiCursorSession {
     var markedOrigin: String?
     /// The native insertion point is hidden: the primary is in virtual space.
     var hidesNativeCaret = false
+    /// Every insertion indicator hidden for it, restored on leaving even if no longer a subview then.
+    let hiddenIndicators = NSHashTable<NSTextInsertionIndicator>.weakObjects()
 }
 
 /// One undo step of multi-cursor edits: a run of keystrokes at every caret undoes as one.
@@ -127,14 +129,23 @@ extension EditorTextView {
         guard let session = multiCursor else { return }
         let hide = primaryIsPadded
         guard hide || session.hidesNativeCaret else { return }
-        setNativeCaretHidden(hide)
+        if hide {
+            for case let indicator as NSTextInsertionIndicator in subviews {
+                indicator.displayMode = .hidden
+                session.hiddenIndicators.add(indicator)
+            }
+        } else {
+            restoreNativeCaret(session)
+        }
         session.hidesNativeCaret = hide
     }
 
-    private func setNativeCaretHidden(_ hidden: Bool) {
-        for case let indicator as NSTextInsertionIndicator in subviews {
-            indicator.displayMode = hidden ? .hidden : .automatic
-        }
+    /// Shows every indicator hidden for virtual space, whether or not it is still a subview (AppKit may
+    /// put it back later, and the editor may leave multi-cursor mode while not key or not in a window).
+    private func restoreNativeCaret(_ session: MultiCursorSession) {
+        for indicator in session.hiddenIndicators.allObjects { indicator.displayMode = .automatic }
+        session.hiddenIndicators.removeAllObjects()
+        session.hidesNativeCaret = false
     }
 
     /// Whether the native insertion point is hidden for virtual space (checks).
@@ -151,14 +162,12 @@ extension EditorTextView {
         guard carets != nil else { return }
         _ = commitMarkedText()
         let hidden = hidesNativeCaret
+        if let session = multiCursor, hidden { restoreNativeCaret(session) }
         carets = nil
         if let observer = multiCursor?.observer { NotificationCenter.default.removeObserver(observer) }
         multiCursor = nil
         setNeedsDisplay(visibleRect)
-        if hidden {
-            setNativeCaretHidden(false)
-            updateInsertionPointStateAndRestartTimer(true)
-        }
+        if hidden { updateInsertionPointStateAndRestartTimer(true) }
     }
 
     /// Marked text at the primary was put in without undo (its undo comes with the commit, in
@@ -370,6 +379,16 @@ extension EditorTextView {
             // mid-composition: some input methods pass a replacement range with every update.)
             collapseCarets()
             return super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+        if !wasEditing, !hasMarkedText(), set.primaryCaret.pad > 0,
+           let padded = MultiCursor.applyingPads(set, in: document) {
+            // Composing (a dead key) at a primary in virtual space: pad every padded line first, as
+            // typing would, with its own undo; then mark at the primary's new place.
+            applyMultiEdit(padded, actionName: "Typing", run: .typing)
+            // Refused (nothing changed): mark nothing rather than at the wrong place.
+            guard carets?.primaryCaret.pad ?? 0 == 0 else { return NSSound.beep() }
+            // One caret left: single-cursor mode now, so NSTextView marks it.
+            return setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         }
         let wasMarked = hasMarkedText()
         let location = wasMarked ? markedRange().location : set.primaryCaret.range.location

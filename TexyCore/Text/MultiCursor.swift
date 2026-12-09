@@ -205,6 +205,28 @@ public enum MultiCursor {
         }
     }
 
+    /// Pads the line of every caret in virtual space out to its column (spaces at its content end), with
+    /// the caret after them; other carets keep their selections, shifted. Nil when no caret is padded.
+    /// (Composing at a padded primary: the padding goes in first, then the marked text.)
+    public static func applyingPads(_ set: CaretSet, in doc: NSString) -> MultiEdit? {
+        guard set.carets.contains(where: { $0.pad > 0 }) else { return nil }
+        var replacements: [Replacement] = []
+        var carets: [Caret] = []
+        carets.reserveCapacity(set.carets.count)
+        var delta = 0
+        for caret in set.carets {
+            if caret.pad > 0 {
+                replacements.append(Replacement(range: NSRange(location: caret.head, length: 0),
+                                                string: String(repeating: " ", count: caret.pad)))
+                delta += caret.pad
+                carets.append(Caret(caret.head + delta))
+            } else {
+                carets.append(Caret(anchor: caret.anchor + delta, head: caret.head + delta))
+            }
+        }
+        return MultiEdit(replacements: replacements, carets: CaretSet(carets, primary: set.primary)!)
+    }
+
     /// The selections joined by `lineBreak`, or nil when none has text.
     public static func copyText(at set: CaretSet, in doc: NSString, lineBreak: String) -> String? {
         let parts = set.carets.filter { !$0.isEmpty }.map { doc.substring(with: $0.range) }
@@ -221,8 +243,12 @@ public enum MultiCursor {
         var delta = 0
         for (caret, text) in zip(set.carets, strings) {
             let r = caret.range
-            // Virtual space: pad the line out to the caret's column first (not for an empty insert: Cut).
-            let string = caret.pad > 0 && !text.isEmpty ? String(repeating: " ", count: caret.pad) + text : text
+            // Virtual space: pad the line out to the caret's column first. Not for an empty insert (Cut),
+            // nor for text starting with a line break (Return): that would leave trailing spaces.
+            // (By scalar: "\r\n" is one Character, which `hasPrefix("\r")` would not match.)
+            let first = text.unicodeScalars.first
+            let pads = caret.pad > 0 && first != nil && first != "\n" && first != "\r"
+            let string = pads ? String(repeating: " ", count: caret.pad) + text : text
             replacements.append(Replacement(range: r, string: string))
             let length = (string as NSString).length
             carets.append(Caret(r.location + delta + length))

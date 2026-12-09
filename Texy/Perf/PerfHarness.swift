@@ -304,6 +304,27 @@ enum PerfHarness {
                 menu.performActionForItem(at: i)
             }
 
+            let probe = NSTextInsertionIndicator(frame: .zero)
+            @MainActor func indicatorsShown() -> Bool {
+                text.subviews.allSatisfy { ($0 as? NSTextInsertionIndicator)?.displayMode != .hidden }
+            }
+            // A plain click (a mouse-up is queued so the click ends at once) before the character at `offset`.
+            @MainActor func click(at offset: Int) {
+                guard let lm = text.layoutManager, let tc = text.textContainer else { return }
+                let r = lm.boundingRect(forGlyphRange: NSRange(location: lm.glyphIndexForCharacter(at: offset), length: 1),
+                                        in: tc)
+                let o = text.textContainerOrigin
+                let p = text.convert(NSPoint(x: r.minX + o.x + 1, y: r.midY + o.y), to: nil)
+                @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: p, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                       clickCount: 1, pressure: 1)!
+                }
+                NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+                text.mouseDown(with: mouse(.leftMouseDown))
+            }
+
             typealias Step = (name: String, actions: [@MainActor () -> Void], check: @MainActor () -> Bool)
             let steps: [Step] = [
                 ("type", [{ start("ab\ncd\nef", carets: [0, 3, 6]) }, { key("X", code: 7) }, { key("Y", code: 16) }],
@@ -483,6 +504,57 @@ enum PerfHarness {
                                 { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { doc.mutableString == "ab  x\ncd" && text.carets == nil
                      && text.selectedRange() == NSRange(location: 8, length: 0) }),
+                // The native insertion point (an NSTextInsertionIndicator subview) is hidden while the
+                // primary is padded and shown again however multi-cursor mode ends: Esc, a plain click, a
+                // foreign storage edit, and a foreign edit while the indicator is out of the view. The
+                // harness window is never key, so AppKit makes no indicator: a probe stands in for it.
+                ("indicatoresc", [{ start("ab\ncd", carets: [0]); text.addSubview(probe) },
+                                  { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 3)], primary: 0)) }],
+                 { probe.displayMode == .hidden }),
+                ("indicatoresc", [{ text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
+                 { text.carets == nil && indicatorsShown() }),
+                ("indicatorclick", [{ text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 3)], primary: 0)) },
+                                    { click(at: 1) }],
+                 { text.carets == nil && probe.superview === text && indicatorsShown() }),
+                ("indicatorforeign", [{ text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 3), Caret(5)], primary: 0)) },
+                                      { doc.replaceCharacters(in: NSRange(location: 0, length: 0), with: "z") }],
+                 { text.carets == nil && indicatorsShown() }),
+                ("indicatordetached", [{ text.setCarets(CaretSet([Caret(anchor: 3, head: 3, pad: 3)], primary: 0)) },
+                                       { probe.removeFromSuperview() },
+                                       { doc.replaceCharacters(in: NSRange(location: 0, length: 0), with: "z") },
+                                       { text.addSubview(probe) }],
+                 { text.carets == nil && probe.displayMode == .automatic && indicatorsShown() }),
+                ("indicatordetached", [{ probe.removeFromSuperview() }], { true }),
+                // A dead key at padded carets: the lines are padded first (its own undo), then the composed
+                // character goes in at every caret; undo goes back to the start text.
+                ("virtualdead", [{ start("ab\ncd", carets: [0]) },
+                                 { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 2),
+                                                            Caret(anchor: 5, head: 5, pad: 1)], primary: 1)) },
+                                 { mark("\u{B4}") },
+                                 { text.insertText("\u{E9}", replacementRange: NSRange(location: NSNotFound, length: 0)) }],
+                 { doc.mutableString == "ab  \u{E9}\ncd \u{E9}" && heads() == [5, 10] && !text.hasMarkedText()
+                     && indexOK() }),
+                ("virtualdead", [{ undoAll() }], { doc.mutableString == "ab\ncd" && indexOK() }),
+                // Cancelled composition: the padding stays as typed text; undo removes it.
+                ("virtualdead", [{ start("ab\ncd", carets: [0]) },
+                                 { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 2),
+                                                            Caret(anchor: 5, head: 5, pad: 1)], primary: 1)) },
+                                 { mark("\u{B4}") }, { mark("") }],
+                 { doc.mutableString == "ab  \ncd " && !text.hasMarkedText() }),
+                ("virtualdead", [{ undoAll() }], { doc.mutableString == "ab\ncd" && indexOK() }),
+                // One padded caret: after padding it is single-cursor mode and NSTextView composes.
+                ("virtualdead", [{ start("ab", carets: [0]) },
+                                 { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 2)], primary: 0)) },
+                                 { mark("\u{B4}") },
+                                 { text.insertText("\u{E9}", replacementRange: NSRange(location: NSNotFound, length: 0)) }],
+                 { doc.mutableString == "ab  \u{E9}" && text.carets == nil && !text.hasMarkedText() }),
+                ("virtualdead", [{ undoAll() }], { doc.mutableString == "ab" && indexOK() }),
+                // Return in virtual space adds no trailing spaces.
+                ("virtualreturn", [{ start("ab\ncd", carets: [0]) },
+                                   { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 2),
+                                                              Caret(anchor: 5, head: 5, pad: 1)], primary: 1)) },
+                                   { key("\r", code: 36) }],
+                 { doc.mutableString == "ab\n\ncd\n" && heads() == [3, 7] && indexOK() }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),

@@ -230,4 +230,25 @@ struct MultiCursorTests {
         // Without the text, pads drop.
         #expect(set.shiftedForEdit(at: NSRange(location: 0, length: 0), changeInLength: 1).carets.allSatisfy { $0.pad == 0 })
     }
+    @Test func lineBreakInVirtualSpaceDoesNotPad() {
+        let doc = "ab\ncd" as NSString
+        let set = CaretSet([Caret(anchor: 2, head: 2, pad: 3), Caret(anchor: 5, head: 5, pad: 1)], primary: 1)!
+        for br in ["\n", "\r", "\r\n", "\nx"] {
+            let e = MultiCursor.insert(br, at: set, in: doc)
+            #expect(e.replacements.map(\.string) == [br, br])
+            #expect(e.carets.carets.allSatisfy { $0.pad == 0 })
+        }
+        // A tab (or anything else) still pads.
+        #expect(apply(MultiCursor.insert("\t", at: set, in: doc), to: "ab\ncd") == "ab   \t\ncd \t")
+    }
+    @Test func applyingPadsInsertsSpacesAtPaddedCaretsOnly() {
+        let doc = "ab\ncd\nef" as NSString
+        let set = CaretSet([Caret(anchor: 2, head: 2, pad: 3), Caret(4), Caret(anchor: 8, head: 8, pad: 1)],
+                           primary: 2)!
+        let e = MultiCursor.applyingPads(set, in: doc)!
+        #expect(apply(e, to: "ab\ncd\nef") == "ab   \ncd\nef ")
+        #expect(e.carets.carets == [Caret(5), Caret(7), Caret(12)])
+        #expect(e.carets.primary == 2)
+        #expect(MultiCursor.applyingPads(CaretSet([Caret(1), Caret(4)], primary: 0)!, in: doc) == nil)
+    }
 }

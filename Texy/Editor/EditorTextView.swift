@@ -43,6 +43,9 @@ final class EditorTextView: NSTextView {
     var editingMarkedText = false
     /// While set, NSTextView records no undo of its own (multi-cursor edits register their own).
     var suppressesNativeUndo = false
+    /// The word selection ⌘D or ⌃⌘G last made from an empty caret, while it is the only selection: the
+    /// next ⌘D or ⌃⌘G from it matches whole words. Read only by the add commands.
+    var wholeWordSelection: NSRange?
     /// Multi-cursor copy, cut and paste use this pasteboard instead of the general one (checks).
     var pasteboardOverride: NSPasteboard?
 

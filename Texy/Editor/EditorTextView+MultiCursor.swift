@@ -112,7 +112,7 @@ extension EditorTextView {
     /// Leaves multi-cursor mode without touching the native selection (it is already the primary).
     func dropCarets() {
         guard carets != nil else { return }
-        commitMarkedTextBeforeDrop()
+        _ = commitMarkedText()
         carets = nil
         if let observer = multiCursor?.observer { NotificationCenter.default.removeObserver(observer) }
         multiCursor = nil
@@ -120,13 +120,14 @@ extension EditorTextView {
     }
 
     /// Marked text at the primary was put in without undo (its undo comes with the commit, in
-    /// multi-cursor mode). Leaving the mode mid-composition commits it as it stands, at the primary
-    /// only, with an undo step back to the primary's text before marking, so undo history stays
-    /// consistent. Not while the storage is mid-edit (the observer): no attribute changes there.
-    private func commitMarkedTextBeforeDrop() {
+    /// multi-cursor mode). Leaving the mode mid-composition, or a composition the input method ends
+    /// without inserting (`unmarkText`), commits it as it stands, at the primary only, with an undo
+    /// step back to the primary's text before marking, so undo history stays consistent. Not while
+    /// the storage is mid-edit (the observer): no attribute changes there. False when nothing was done.
+    private func commitMarkedText() -> Bool {
         guard hasMarkedText(), let origin = multiCursor?.markedOrigin, let storage = textStorage,
               storage.editedMask.isEmpty, !(undoManager?.isUndoing ?? false), !(undoManager?.isRedoing ?? false)
-        else { return }
+        else { return false }
         multiCursor?.markedOrigin = nil
         let marked = markedRange()
         let text = document.substring(with: marked)
@@ -143,6 +144,7 @@ extension EditorTextView {
             inverse: [Replacement(range: marked, string: origin)],
             primary: NSRange(location: NSMaxRange(marked), length: 0))
         _ = registerUndoRun(step, kind: nil, actionName: "Typing")
+        return true
     }
 
     private func startMultiCursor() {
@@ -280,7 +282,11 @@ extension EditorTextView {
     // MARK: Intercepts (multi-cursor mode only)
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        guard let set = carets else { return super.insertText(string, replacementRange: replacementRange) }
+        // While our own commit paths unmark (`editingMarkedText`), NSTextView may re-insert the marked
+        // text as it stands: that goes straight to it, with its undo suppressed.
+        guard let set = carets, !editingMarkedText else {
+            return super.insertText(string, replacementRange: replacementRange)
+        }
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
         guard canEditMulti else { return NSSound.beep() }
         if hasMarkedText() {
@@ -316,15 +322,43 @@ extension EditorTextView {
             return super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         }
         guard canEditMulti else { return NSSound.beep() }
-        if !hasMarkedText() { multiCursor?.markedOrigin = document.substring(with: set.primaryCaret.range) }
+        let (wasEditing, wasSuppressing) = (editingMarkedText, suppressesNativeUndo)
+        if !wasEditing, replacementRange.location != NSNotFound {
+            // Reconversion: the input method marks text it chose, as insertText's replacement does.
+            collapseCarets()
+            return super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+        let wasMarked = hasMarkedText()
+        let location = wasMarked ? markedRange().location : set.primaryCaret.range.location
+        if !wasMarked { multiCursor?.markedOrigin = document.substring(with: set.primaryCaret.range) }
         // Marked text goes in at the primary only; the observer shifts the other carets. No undo is
         // recorded for it: the committed text's undo restores the text from before it was marked.
         // `unmarkText` calls this too, so the flags are restored rather than cleared.
-        let (wasEditing, wasSuppressing) = (editingMarkedText, suppressesNativeUndo)
         editingMarkedText = true
         suppressesNativeUndo = true
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         (editingMarkedText, suppressesNativeUndo) = (wasEditing, wasSuppressing)
+        // Composition cancelled (the marked text set to ""): the primary's text before marking is gone
+        // with no undo of its own. Record one, so older steps still apply to the text they expect.
+        if !wasEditing, !hasMarkedText(), let origin = multiCursor?.markedOrigin {
+            multiCursor?.markedOrigin = nil
+            guard !origin.isEmpty else { return }
+            breakUndoCoalescing()
+            let length = (origin as NSString).length
+            let step = MultiUndoRun.Step(
+                forward: [Replacement(range: NSRange(location: location, length: length), string: "")],
+                inverse: [Replacement(range: NSRange(location: location, length: 0), string: origin)],
+                primary: NSRange(location: location, length: 0))
+            _ = registerUndoRun(step, kind: nil, actionName: "Typing")
+        }
+    }
+
+    /// An input method ending the composition without inserting it: commit the marked text as it
+    /// stands, with its undo step (multi-cursor mode only; `insertText` and the commit paths unmark
+    /// with `editingMarkedText` set and go straight to NSTextView).
+    override func unmarkText() {
+        guard carets != nil else { return super.unmarkText() }
+        if editingMarkedText || !commitMarkedText() { super.unmarkText() }
     }
 
     override func doCommand(by selector: Selector) {
@@ -347,6 +381,21 @@ extension EditorTextView {
             if let edit = MultiCursor.deleteForward(at: set, in: document) {
                 applyMultiEdit(edit, actionName: "Typing", run: .deleting)
             }
+        case #selector(deleteBackwardByDecomposingPreviousCharacter(_:)):
+            doCommand(by: #selector(deleteBackward(_:)))
+        case #selector(deleteWordBackward(_:)):
+            deleteToMotion(.wordLeft, in: set)
+        case #selector(deleteWordForward(_:)):
+            deleteToMotion(.wordRight, in: set)
+        case #selector(deleteToBeginningOfLine(_:)), #selector(deleteToBeginningOfParagraph(_:)):
+            deleteToMotion(.lineStart, in: set)
+        case #selector(deleteToEndOfLine(_:)), #selector(deleteToEndOfParagraph(_:)):
+            deleteToMotion(.lineEnd, in: set)
+        case #selector(scrollPageUp(_:)), #selector(scrollPageDown(_:)), #selector(scrollLineUp(_:)),
+             #selector(scrollLineDown(_:)), #selector(scrollToBeginningOfDocument(_:)),
+             #selector(scrollToEndOfDocument(_:)), #selector(centerSelectionInVisibleArea(_:)):
+            // Scrolling only: NSTextView leaves the selection alone, so the carets stay.
+            super.doCommand(by: selector)
         case #selector(insertNewline(_:)):
             applyMultiEdit(MultiCursor.insert(lineBreak, at: set, in: document), actionName: "Typing", run: .typing)
         case #selector(insertTab(_:)):
@@ -356,6 +405,14 @@ extension EditorTextView {
         default:
             collapseCarets()
             super.doCommand(by: selector)
+        }
+    }
+
+    /// ⌥⌫, ⌥⌦, ⌘⌫ and ⌃K at every caret.
+    private func deleteToMotion(_ motion: CaretMotion, in set: CaretSet) {
+        guard canEditMulti else { return NSSound.beep() }
+        if let edit = MultiCursor.deleteTo(motion, at: set, in: document) {
+            applyMultiEdit(edit, actionName: "Typing", run: .deleting)
         }
     }
 
@@ -399,7 +456,8 @@ extension EditorTextView {
     override func copy(_ sender: Any?) {
         guard let set = carets else { return super.copy(sender) }
         multiCursor?.run = nil
-        guard let text = MultiCursor.copyText(at: set, in: document, lineBreak: lineBreak) else { return NSSound.beep() }
+        // Every caret empty: nothing happens (the menu item is disabled then).
+        guard let text = MultiCursor.copyText(at: set, in: document, lineBreak: lineBreak) else { return }
         let pasteboard = multiPasteboard
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -407,9 +465,8 @@ extension EditorTextView {
 
     override func cut(_ sender: Any?) {
         guard let set = carets else { return super.cut(sender) }
-        guard canEditMulti, let text = MultiCursor.copyText(at: set, in: document, lineBreak: lineBreak) else {
-            return NSSound.beep()
-        }
+        guard canEditMulti else { return NSSound.beep() }
+        guard let text = MultiCursor.copyText(at: set, in: document, lineBreak: lineBreak) else { return }
         let pasteboard = multiPasteboard
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -424,9 +481,10 @@ extension EditorTextView {
     }
 
     /// NSTextView enables Copy and Cut from the native selection (the primary) only; another caret may
-    /// hold the selected text. They beep when no caret has any.
+    /// hold the selected text. They are disabled when no caret has any.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if carets != nil, item.action == #selector(copy(_:)) || item.action == #selector(cut(_:)) {
+        if let set = carets, item.action == #selector(copy(_:)) || item.action == #selector(cut(_:)) {
+            guard set.carets.contains(where: { !$0.isEmpty }) else { return false }
             return item.action == #selector(copy(_:)) || canEditMulti
         }
         return super.validateUserInterfaceItem(item)
@@ -467,38 +525,57 @@ extension EditorTextView {
 
     /// The carets, or the native selection as one caret in single-cursor mode. NSTextView has no public
     /// selection direction (`selectionAffinity` is about line wrapping), so the caret is forward.
+    /// A single word selection that ⌘D or ⌃⌘G made from an empty caret (still a whole word, at the
+    /// same place) keeps matching whole words only.
     var currentCarets: CaretSet {
         if let carets { return carets }
         let r = selectedRange()
-        return CaretSet([Caret(anchor: r.location, head: NSMaxRange(r))], primary: 0)!
+        var set = CaretSet([Caret(anchor: r.location, head: NSMaxRange(r))], primary: 0)!
+        if r.length > 0, r == wholeWordSelection, MultiCursor.isWholeWord(r, in: document) { set.wholeWord = true }
+        return set
     }
 
-    /// Sets a set built by an add command (nil beeps) and shows its primary.
+    /// Composing when caret commands run (menu key equivalents fire with marked text, and ⌥-click skips
+    /// NSTextView's mouse-down, which would commit it): commit first, in the current mode, so its undo
+    /// (NSTextView's in single-cursor mode, `commitMarkedText`'s in multi-cursor mode) stays consistent.
+    private func commitMarkedTextBeforeAdding() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
+    /// Runs an add command on the current carets and sets its result (nil beeps), showing its primary.
+    private func applyAdded(_ make: (CaretSet) -> CaretSet?) {
+        commitMarkedTextBeforeAdding()
+        applyAdded(make(currentCarets))
+    }
+
     private func applyAdded(_ set: CaretSet?) {
         guard let set else { return NSSound.beep() }
         breakUndoCoalescing()
+        wholeWordSelection = set.wholeWord && set.carets.count == 1 ? set.primaryCaret.range : nil
         setCarets(set)
         scrollRangeToVisible(NSRange(location: set.primaryCaret.head, length: 0))
     }
 
     /// ⌥⌘↑ / ⌥⌘↓.
     func addCursor(above: Bool) {
-        applyAdded(MultiCursor.addVertical(currentCarets, up: above, in: document))
+        applyAdded { MultiCursor.addVertical($0, up: above, in: document) }
     }
 
     /// ⌘D.
     func addNextMatch() {
-        applyAdded(MultiCursor.addNextMatch(currentCarets, in: document))
+        applyAdded { MultiCursor.addNextMatch($0, in: document) }
     }
 
     /// ⌃⌘G.
     func selectAllMatches() {
-        applyAdded(MultiCursor.selectAllMatches(currentCarets, in: document))
+        applyAdded { MultiCursor.selectAllMatches($0, in: document) }
     }
 
     /// ⌘⇧L.
     func splitIntoLines() {
-        applyAdded(MultiCursor.splitIntoLines(currentCarets, in: document))
+        applyAdded { MultiCursor.splitIntoLines($0, in: document) }
     }
 
     /// The find bar and the Find menu work on the native selection: one caret first.
@@ -520,6 +597,7 @@ extension EditorTextView {
     func optionMouseDown(with event: NSEvent) {
         guard let window else { return }
         if window.firstResponder !== self { window.makeFirstResponder(self) }
+        commitMarkedTextBeforeAdding()
         let start = convert(event.locationInWindow, from: nil)
         let (anchor, anchorColumn) = columnPoint(at: start)
         let base = currentCarets
@@ -585,7 +663,7 @@ extension EditorTextView {
     // MARK: Drawing
 
     /// Indices of the carets whose characters fall in the visible character range (binary search).
-    private func visibleCaretIndices(_ set: CaretSet) -> (indices: Range<Int>, glyphs: NSRange)? {
+    private func visibleCaretIndices(_ set: CaretSet) -> (indices: Range<Int>, chars: NSRange)? {
         guard let layoutManager, let textContainer else { return nil }
         let origin = textContainerOrigin
         let rect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
@@ -599,21 +677,22 @@ extension EditorTextView {
         }
         var end = lo
         while end < list.count, list[end].range.location <= NSMaxRange(chars) { end += 1 }
-        return (lo..<end, glyphs)
+        return (lo..<end, chars)
     }
 
     /// Fills the extra (non-primary) selections; NSTextView draws the primary's.
     func drawExtraSelections(in rect: NSRect) {
         guard let set = carets, let layoutManager, let textContainer,
-              let (indices, visibleGlyphs) = visibleCaretIndices(set) else { return }
+              let (indices, visibleChars) = visibleCaretIndices(set) else { return }
         let color = selectedTextAttributes[.backgroundColor] as? NSColor ?? .selectedTextBackgroundColor
         color.setFill()
         let origin = textContainerOrigin
         for i in indices where i != set.primary && !set.carets[i].isEmpty {
-            // Only the visible part: a selection can span far more text than the screen shows.
-            let glyphs = NSIntersectionRange(
-                layoutManager.glyphRange(forCharacterRange: set.carets[i].range, actualCharacterRange: nil),
-                visibleGlyphs)
+            // Only the visible part, clipped before mapping to glyphs: a selection can span far more text
+            // than the screen shows, and mapping all of it would generate its glyphs.
+            let chars = NSIntersectionRange(set.carets[i].range, visibleChars)
+            guard chars.length > 0 else { continue }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
             guard glyphs.length > 0 else { continue }
             layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: glyphs,
                                                   in: textContainer) { r, _ in

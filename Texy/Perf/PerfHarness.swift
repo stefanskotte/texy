@@ -277,6 +277,22 @@ enum PerfHarness {
                                     { mark("\u{B4}e") }, { text.setSelectedRange(NSRange(location: 0, length: 0)) },
                                     { undoAll() }],
                  { doc.mutableString == "ab\ncd\nef" && text.carets == nil && !text.hasMarkedText() && indexOK() }),
+                // ⌘Z while composing: the marked text is undone first, then the earlier steps, back to the start.
+                ("markedundo", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) }, { mark("\u{B4}") },
+                                { _ = text.tryToPerform(Selector(("undo:")), with: nil) }],
+                 { doc.mutableString == "Xab\nXcd\nef" && text.carets == nil && !text.hasMarkedText() && indexOK() }),
+                ("markedundo", [{ undoAll() }],
+                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil && indexOK() }),
+                // The Undo menu item, now targeting the editor, is validated and titled by the window.
+                ("undomenu", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) }],
+                 {
+                     let undoItem = NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+                     let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+                     let ok = text.validateMenuItem(undoItem) && undoItem.title == "Undo Typing"
+                         && !text.validateMenuItem(redoItem)
+                     if !ok { print("multicheck undomenu: \(undoItem.title) \(text.validateMenuItem(undoItem)) \(text.validateMenuItem(redoItem))") }
+                     return ok
+                 }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),
@@ -293,6 +309,11 @@ enum PerfHarness {
                 if action < step.actions.count {
                     step.actions[action]()
                     action += 1
+                    // End the event, as a real keystroke's does: AppKit closes the undo group it opened
+                    // when an event is dequeued, and a background app gets none of its own.
+                    NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                       timestamp: 0, windowNumber: 0, context: nil,
+                                                       subtype: 0, data1: 0, data2: 0)!, atStart: false)
                 } else {
                     guard step.check() else {
                         print("multicheck \(step.name): text=\(String(reflecting: doc.string)) carets=\(String(describing: heads())) sel=\(text.selectedRange())")

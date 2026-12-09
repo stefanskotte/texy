@@ -125,7 +125,8 @@ extension EditorTextView {
     /// consistent. Not while the storage is mid-edit (the observer): no attribute changes there.
     private func commitMarkedTextBeforeDrop() {
         guard hasMarkedText(), let origin = multiCursor?.markedOrigin, let storage = textStorage,
-              storage.editedMask.isEmpty else { return }
+              storage.editedMask.isEmpty, !(undoManager?.isUndoing ?? false), !(undoManager?.isRedoing ?? false)
+        else { return }
         multiCursor?.markedOrigin = nil
         let marked = markedRange()
         let text = document.substring(with: marked)
@@ -428,6 +429,32 @@ extension EditorTextView {
             return item.action == #selector(copy(_:)) || canEditMulti
         }
         return super.validateUserInterfaceItem(item)
+    }
+
+    /// Undo and Redo reach the editor first (the window handles them otherwise). Composing in
+    /// multi-cursor mode, the marked text is committed with its own undo step before the undo manager
+    /// runs, so ⌘Z undoes it first and every older step applies to the text it was recorded against.
+    /// Otherwise, and always in single-cursor mode, they go straight on to the window as before.
+    @objc(undo:) func undo(_ sender: Any?) {
+        if carets != nil, hasMarkedText() { collapseCarets() }
+        _ = window?.tryToPerform(#selector(undo(_:)), with: sender)
+    }
+
+    @objc(redo:) func redo(_ sender: Any?) {
+        if carets != nil, hasMarkedText() { collapseCarets() }
+        _ = window?.tryToPerform(#selector(redo(_:)), with: sender)
+    }
+
+    /// The Undo and Redo menu items now target the editor: the window validates them and sets their
+    /// titles, as it did when it was their target. Copy and Cut as in `validateUserInterfaceItem`.
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(undo(_:)) || menuItem.action == #selector(redo(_:)) {
+            return window?.validateMenuItem(menuItem) ?? false
+        }
+        if carets != nil, menuItem.action == #selector(copy(_:)) || menuItem.action == #selector(cut(_:)) {
+            return validateUserInterfaceItem(menuItem)
+        }
+        return super.validateMenuItem(menuItem)
     }
 
     override func selectAll(_ sender: Any?) {

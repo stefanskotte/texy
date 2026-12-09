@@ -84,12 +84,15 @@ public struct LineIndex: Sendable, Equatable {
         // A start s depends only on characters s-1 and s: for each replacement the starts in
         // [loc, oldEnd] (old coordinates) are dropped and [loc, newEnd] (new coordinates) is rescanned.
         // Replacements that touch share a window, so no start is scanned twice.
-        let old = lineStarts
-        var result: [Int] = []
-        result.reserveCapacity(old.count + replacements.count)
-        result.append(0)
-        var next = 1          // next old start to copy (old[0] == 0 is always kept)
-        var delta = 0         // new minus old, before the current window
+        struct Window {
+            var first: Int, past: Int   // old indices of the starts it drops
+            var fresh: [Int]            // its starts in the new text
+            var shiftAfter: Int         // text delta of everything up to and including it
+            var moveAfter: Int          // index delta of everything up to and including it
+        }
+        var windows: [Window] = []
+        var next = 1          // old[0] == 0 is always kept
+        var delta = 0, move = 0
         var i = 0
         while i < replacements.count {
             let loc = replacements[i].range.location
@@ -101,16 +104,42 @@ public struct LineIndex: Sendable, Equatable {
                 oldEnd = NSMaxRange(replacements[i].range)
                 windowDelta += (replacements[i].string as NSString).length - replacements[i].range.length
             }
-            // Starts before the window, shifted.
-            let first = Self.lowerBound(old, max(loc, 1), from: next)
-            if first > next { result.append(contentsOf: old[next..<first].lazy.map { $0 + delta }) }
-            next = Self.lowerBound(old, oldEnd + 1, from: first)
+            let first = Self.lowerBound(lineStarts, max(loc, 1), from: next)
+            let past = Self.lowerBound(lineStarts, oldEnd + 1, from: first)
             delta += windowDelta
-            result.append(contentsOf: Self.scanStarts(in: text, from: max(newLoc, 1), through: oldEnd + delta))
+            let fresh = Self.scanStarts(in: text, from: max(newLoc, 1), through: oldEnd + delta)
+            move += fresh.count - (past - first)
+            windows.append(Window(first: first, past: past, fresh: fresh, shiftAfter: delta, moveAfter: move))
+            next = past
             i += 1
         }
-        if next < old.count { result.append(contentsOf: old[next...].lazy.map { $0 + delta }) }
-        lineStarts = result
+
+        // In place, no new array: the kept segment after window j moves by its `moveAfter` and its values
+        // shift by its `shiftAfter`. Segments moving right go right to left, the others left to right
+        // (a segment's destination can only overlap sources of segments moving the same way), then the
+        // fresh starts are written into the gaps.
+        let oldCount = lineStarts.count
+        if move > 0 { lineStarts.append(contentsOf: repeatElement(0, count: move)) }
+        lineStarts.withUnsafeMutableBufferPointer { b in
+            func segment(_ j: Int) -> Range<Int> {
+                windows[j].past..<(j + 1 < windows.count ? windows[j + 1].first : oldCount)
+            }
+            for j in windows.indices.reversed() where windows[j].moveAfter > 0 {
+                let (by, shift) = (windows[j].moveAfter, windows[j].shiftAfter)
+                for k in segment(j).reversed() { b[k + by] = b[k] + shift }
+            }
+            for j in windows.indices where windows[j].moveAfter <= 0 {
+                let (by, shift) = (windows[j].moveAfter, windows[j].shiftAfter)
+                for k in segment(j) { b[k + by] = b[k] + shift }
+            }
+            var moveBefore = 0
+            for w in windows {
+                var k = w.first + moveBefore
+                for s in w.fresh { b[k] = s; k += 1 }
+                moveBefore = w.moveAfter
+            }
+        }
+        if move < 0 { lineStarts.removeLast(-move) }
         length = text.length
     }
 

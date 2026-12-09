@@ -98,6 +98,14 @@ final class GeneralPane: SettingsPane {
         form.row(at: 3).topPadding = 12
         form.row(at: 5).topPadding = 12
         form.row(at: 7).topPadding = 12
+        // The labels share one width, so the buttons line up whatever app each type names. (Only
+        // once they are in the form: a constraint between views without a common ancestor throws.)
+        for label in defaultLabels {
+            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            if label !== defaultLabels[0] {
+                label.widthAnchor.constraint(equalTo: defaultLabels[0].widthAnchor).isActive = true
+            }
+        }
         view = makeRoot(height: 400, content: form, centered: true)
         refresh()
     }

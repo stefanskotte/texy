@@ -31,7 +31,7 @@ import TexyCore
 ///   following the last; `spreadtop`: the same carets, the view following the first.
 /// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, word and line deletes,
 ///   scrolling, paste, copy, marked text and its commit, cancel and unmark, the add commands with whole-word
-///   matching, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
+///   matching, a line command, virtual space past line ends, Esc), through the real key path where it matters; prints `multicheck=ok` or
 ///   `multicheck=fail:<step>`.
 /// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
 /// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
@@ -461,6 +461,28 @@ enum PerfHarness {
                                { mark("\u{B4}") }, { text.unmarkText() }, { key("Y", code: 16) }],
                  { doc.mutableString == "XY\nX\u{B4}Y\nef" && heads() == [2, 6] && !text.hasMarkedText() }),
                 ("imeunmark", [{ undoAll() }], { doc.mutableString == "ab\ncd\nef" && indexOK() }),
+                // Virtual space: ⌥-drag's column (its own code path) past three uneven line ends, then a
+                // keystroke pads each line to the column; one undo removes the spaces with the text.
+                ("virtualpad", [{ start("ab\nabcd\na", carets: [0]) },
+                                { text.setRectangle(anchor: 2, head: 9, anchorColumn: 6, headColumn: 6) },
+                                { key("x", code: 7) }],
+                 { doc.mutableString == "ab    x\nabcd  x\na     x" && heads() == [7, 15, 23] && indexOK() }),
+                ("virtualpad", [{ _ = text.tryToPerform(Selector(("undo:")), with: nil) }],
+                 { doc.mutableString == "ab\nabcd\na" && !tab.undoManager.canUndo && indexOK() }),
+                // One caret in virtual space stays in multi-cursor mode; ⌫ moves it left with no text change
+                // or undo step; typing pads and returns to one native caret; Esc leaves the text alone.
+                ("virtualone", [{ start("ab\ncd", carets: [0]) },
+                                { text.setCarets(CaretSet([Caret(anchor: 2, head: 2, pad: 3)], primary: 0)) },
+                                { key("\u{7F}", code: 51) }],
+                 { doc.mutableString == "ab\ncd" && text.carets?.carets == [Caret(anchor: 2, head: 2, pad: 2)]
+                     && !tab.undoManager.canUndo && text.hidesNativeCaret }),
+                ("virtualone", [{ key("x", code: 7) }],
+                 { doc.mutableString == "ab  x\ncd" && text.carets == nil && !text.hidesNativeCaret
+                     && text.selectedRange() == NSRange(location: 5, length: 0) }),
+                ("virtualone", [{ text.setCarets(CaretSet([Caret(anchor: 8, head: 8, pad: 2)], primary: 0)) },
+                                { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
+                 { doc.mutableString == "ab  x\ncd" && text.carets == nil
+                     && text.selectedRange() == NSRange(location: 8, length: 0) }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),

@@ -66,4 +66,19 @@ struct MultiCursorMoveTests {
         #expect(e.primary == 0)
         #expect(MultiCursor.move(e, .documentStart, extend: true, in: "abcdef").carets == [Caret(anchor: 6, head: 0)])
     }
+    @Test func leftInVirtualSpaceDecrementsPad() {
+        let s = CaretSet([Caret(anchor: 2, head: 2, pad: 2)], primary: 0)!
+        let one = MultiCursor.move(s, .left, extend: false, in: "ab\ncd")
+        #expect(one.carets == [Caret(anchor: 2, head: 2, pad: 1)])
+        let two = MultiCursor.move(one, .left, extend: false, in: "ab\ncd")
+        #expect(two.carets == [Caret(2)])
+        #expect(MultiCursor.move(two, .left, extend: false, in: "ab\ncd").carets == [Caret(1)])
+    }
+    @Test func otherMotionsDropPadThenMove() {
+        let s = CaretSet([Caret(anchor: 2, head: 2, pad: 2)], primary: 0)!
+        #expect(MultiCursor.move(s, .right, extend: false, in: "ab\ncd").carets == [Caret(3)])
+        #expect(MultiCursor.move(s, .down, extend: false, in: "ab\ncd").carets.map(\.head) == [5])
+        #expect(MultiCursor.move(s, .down, extend: false, in: "ab\ncd").carets[0].pad == 0)
+        #expect(MultiCursor.move(s, .lineEnd, extend: false, in: "ab\ncd").carets == [Caret(2)])
+    }
 }

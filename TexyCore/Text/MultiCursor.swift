@@ -6,6 +6,9 @@ public struct Caret: Equatable, Sendable {
     public var head: Int
     /// Column to return to on vertical moves; nil until a vertical move sets it.
     public var goalColumn: Int?
+    /// Virtual space: display columns past the line's end where the caret stands (an empty caret at its
+    /// line's content end only). Typing or pasting there first inserts this many spaces. 0 almost always.
+    public var pad: Int = 0
 
     public init(_ offset: Int) {
         self.anchor = offset
@@ -13,10 +16,11 @@ public struct Caret: Equatable, Sendable {
         self.goalColumn = nil
     }
 
-    public init(anchor: Int, head: Int) {
+    public init(anchor: Int, head: Int, pad: Int = 0) {
         self.anchor = anchor
         self.head = head
         self.goalColumn = nil
+        self.pad = pad
     }
 
     public var range: NSRange {
@@ -74,8 +78,10 @@ public struct CaretSet: Equatable, Sendable {
     }
 
     /// For an edit made outside the model: `range` was replaced by text that changed the length by
-    /// `changeInLength`. Offsets after the edit shift; offsets inside it move to its new end.
-    public func shiftedForEdit(at range: NSRange, changeInLength: Int) -> CaretSet {
+    /// `changeInLength`. Offsets after the edit shift; offsets inside it move to its new end. A caret
+    /// keeps its pad only while it is still at its line's content end in `doc` (the text after the
+    /// edit); without `doc`, pads drop.
+    public func shiftedForEdit(at range: NSRange, changeInLength: Int, in doc: NSString? = nil) -> CaretSet {
         let end = NSMaxRange(range)
         func map(_ o: Int) -> Int {
             if o < range.location { return o }
@@ -85,6 +91,9 @@ public struct CaretSet: Equatable, Sendable {
         for i in moved.indices {
             moved[i].anchor = map(moved[i].anchor)
             moved[i].head = map(moved[i].head)
+            if moved[i].pad > 0, !(doc.map { LineCommands.contentEnd(in: $0, from: moved[i].head) == moved[i].head } ?? false) {
+                moved[i].pad = 0
+            }
         }
         return CaretSet(moved, primary: primary)!
     }
@@ -106,6 +115,8 @@ public struct CaretSet: Equatable, Sendable {
         let direction = b.isEmpty ? a : b
         var out = direction.head < direction.anchor ? Caret(anchor: hi, head: lo) : Caret(anchor: lo, head: hi)
         out.goalColumn = b.goalColumn
+        // Two empty carets at one place (⌥-click twice past a line's end): the later one's pad.
+        out.pad = out.isEmpty ? b.pad : 0
         return out
     }
 }
@@ -156,19 +167,22 @@ public enum MultiCursor {
         return insert(clip, at: set, in: doc)
     }
 
+    /// In virtual space (an empty caret with pad) the caret moves one column left instead, with no
+    /// text change. Nil when nothing would be deleted and no caret is in virtual space.
     public static func deleteBackward(at set: CaretSet, in doc: NSString) -> MultiEdit? {
-        deleting(set) { caret in
+        deleting(set, pad: { $0.pad - 1 }) { caret in
             let r = caret.range
-            if r.length > 0 || r.location == 0 { return r }
+            if r.length > 0 || r.location == 0 || caret.pad > 0 { return r }
             let start = unitStart(before: r.location, in: doc)
             return NSRange(location: start, length: r.location - start)
         }
     }
 
+    /// In virtual space the caret leaves it (pad 0), with no text change.
     public static func deleteForward(at set: CaretSet, in doc: NSString) -> MultiEdit? {
-        deleting(set) { caret in
+        deleting(set, pad: { _ in 0 }) { caret in
             let r = caret.range
-            if r.length > 0 || r.location >= doc.length { return r }
+            if r.length > 0 || r.location >= doc.length || caret.pad > 0 { return r }
             let end = unitEnd(after: r.location, in: doc)
             return NSRange(location: r.location, length: end - r.location)
         }
@@ -176,10 +190,11 @@ public enum MultiCursor {
 
     /// ⌥⌫, ⌥⌦, ⌘⌫, ⌃K: a selection deletes itself; an empty caret deletes from its head to where `motion`
     /// would take it. At a line's edge, `.lineStart` and `.lineEnd` take the line break instead (as
-    /// NSTextView's ⌘⌫ and ⌃K do), so the lines join. Nil when nothing would be deleted.
+    /// NSTextView's ⌘⌫ and ⌃K do), so the lines join. A caret in virtual space only leaves it (pad 0).
+    /// Nil when nothing would be deleted and no caret is in virtual space.
     public static func deleteTo(_ motion: CaretMotion, at set: CaretSet, in doc: NSString) -> MultiEdit? {
-        deleting(set) { caret in
-            if !caret.isEmpty { return caret.range }
+        deleting(set, pad: { _ in 0 }) { caret in
+            if !caret.isEmpty || caret.pad > 0 { return caret.range }
             let head = caret.head
             var target = moving(caret, motion, extend: true, in: doc).head
             if target == head {
@@ -204,8 +219,10 @@ public enum MultiCursor {
         replacements.reserveCapacity(strings.count)
         carets.reserveCapacity(strings.count)
         var delta = 0
-        for (caret, string) in zip(set.carets, strings) {
+        for (caret, text) in zip(set.carets, strings) {
             let r = caret.range
+            // Virtual space: pad the line out to the caret's column first (not for an empty insert: Cut).
+            let string = caret.pad > 0 && !text.isEmpty ? String(repeating: " ", count: caret.pad) + text : text
             replacements.append(Replacement(range: r, string: string))
             let length = (string as NSString).length
             carets.append(Caret(r.location + delta + length))
@@ -214,9 +231,12 @@ public enum MultiCursor {
         return MultiEdit(replacements: replacements, carets: CaretSet(carets, primary: set.primary)!)
     }
 
-    /// Deletes the range `target` gives for each caret. Nil when nothing would be deleted.
-    private static func deleting(_ set: CaretSet, target: (Caret) -> NSRange) -> MultiEdit? {
+    /// Deletes the range `target` gives for each caret. A caret in virtual space (pad > 0) gets the pad
+    /// `pad` gives, kept only while the line break after it survives. Nil when nothing would be
+    /// deleted and no caret is in virtual space.
+    private static func deleting(_ set: CaretSet, pad: (Caret) -> Int, target: (Caret) -> NSRange) -> MultiEdit? {
         let targets = set.carets.map(target)
+        let padded = set.carets.contains { $0.pad > 0 }
         var merged: [NSRange] = []
         for r in targets where r.length > 0 {
             if let last = merged.last, r.location <= NSMaxRange(last) {
@@ -226,20 +246,23 @@ public enum MultiCursor {
                 merged.append(r)
             }
         }
-        guard !merged.isEmpty else { return nil }
+        guard !merged.isEmpty || padded else { return nil }
         // Both lists are ascending, so one sweep maps each caret to its post-edit offset.
         var carets: [Caret] = []
         carets.reserveCapacity(targets.count)
         var j = 0
         var removedBefore = 0
-        for r in targets {
+        for (caret, r) in zip(set.carets, targets) {
             while j < merged.count, NSMaxRange(merged[j]) <= r.location {
                 removedBefore += merged[j].length
                 j += 1
             }
             var offset = r.location - removedBefore
             if j < merged.count, merged[j].location < r.location { offset -= r.location - merged[j].location }
-            carets.append(Caret(offset))
+            var out = Caret(offset)
+            // Still at its line's content end only if no deletion takes the line break after it.
+            if caret.pad > 0, !(j < merged.count && merged[j].location <= r.location) { out.pad = max(pad(caret), 0) }
+            carets.append(out)
         }
         return MultiEdit(replacements: merged.map { Replacement(range: $0, string: "") },
                          carets: CaretSet(carets, primary: set.primary)!)
@@ -293,7 +316,12 @@ extension MultiCursor {
         return CaretSet(moved, primary: set.primary)!
     }
 
+    /// In virtual space ← moves one column left; every other motion leaves it first (the caret is at its
+    /// line's content end), then moves as usual.
     private static func moving(_ caret: Caret, _ motion: CaretMotion, extend: Bool, in doc: NSString) -> Caret {
+        if motion == .left, caret.pad > 0 {
+            return Caret(anchor: caret.anchor, head: caret.head, pad: caret.pad - 1)
+        }
         var goal: Int?
         var head = caret.head
         switch motion {
@@ -503,9 +531,12 @@ extension MultiCursor {
     /// character is one cell. An edge inside a tab snaps outward (the left edge to the tab's start, the
     /// right edge to its end); past a line's end it clamps to the content end. The primary is on the
     /// head's line, and each caret's head follows the drag (`headColumn`). With `tabWidth` 1 the columns
-    /// are character counts from the line start.
+    /// are character counts from the line start. With `virtualSpace`, a line whose display width both
+    /// columns pass gets an empty caret at its content end, padded to `headColumn`; a line only the far
+    /// column passes is still selected up to its end, with no pad.
     public static func rectangle(in doc: NSString, anchor: Int, head: Int,
-                                 anchorColumn: Int, headColumn: Int, tabWidth: Int = 1) -> CaretSet? {
+                                 anchorColumn: Int, headColumn: Int, tabWidth: Int = 1,
+                                 virtualSpace: Bool = false) -> CaretSet? {
         var start = LineCommands.lineStart(in: doc, at: min(anchor, head))
         let lastStart = LineCommands.lineStart(in: doc, at: max(anchor, head))
         let width = max(tabWidth, 1)
@@ -516,11 +547,21 @@ extension MultiCursor {
             if carets.count >= CaretSet.limit { return nil }
             let a = offset(atCell: anchorColumn, lineStart: start, tabWidth: width, rightEdge: anchorIsRight, in: doc)
             let h = offset(atCell: headColumn, lineStart: start, tabWidth: width, rightEdge: headIsRight, in: doc)
-            carets.append(Caret(anchor: a, head: h))
+            let pad = virtualSpace && a.past > 0 && h.past > 0 ? h.past : 0
+            carets.append(Caret(anchor: a.offset, head: h.offset, pad: pad))
             if start >= lastStart { break }
             start = LineCommands.lineEnd(in: doc, from: start)
         }
         return CaretSet(carets, primary: head < anchor ? 0 : carets.count - 1)
+    }
+
+    /// ⌥-click: an empty caret at `offset`, the click's insertion point. When that is its line's content
+    /// end and the click's display `column` lies past the line's display width, the caret stands in
+    /// virtual space there (pad = the columns past the end).
+    public static func clickCaret(at offset: Int, column: Int, tabWidth: Int, in doc: NSString) -> Caret {
+        guard LineCommands.contentEnd(in: doc, from: offset) == offset else { return Caret(offset) }
+        let past = column - displayColumn(at: offset, in: doc, tabWidth: tabWidth)
+        return Caret(anchor: offset, head: offset, pad: max(past, 0))
     }
 
     /// Display column of `offset` on its line: tabs advance to the next multiple of `tabWidth`, every
@@ -542,22 +583,23 @@ extension MultiCursor {
     }
 
     /// The offset at display cell `cell` of the line starting at `lineStart`, walking characters and
-    /// expanding tabs. A cell inside a tab gives the tab's end for a right edge, else its start.
+    /// expanding tabs. A cell inside a tab gives the tab's end for a right edge, else its start. Past the
+    /// line's end: its content end, and in `past` how many cells beyond the line's display width (else 0).
     private static func offset(atCell cell: Int, lineStart: Int, tabWidth: Int, rightEdge: Bool,
-                               in doc: NSString) -> Int {
+                               in doc: NSString) -> (offset: Int, past: Int) {
         let end = LineCommands.contentEnd(in: doc, from: lineStart)
         var i = lineStart, column = 0
         while i < end {
-            if column >= cell { return i }
+            if column >= cell { return (i, 0) }
             let isTab = doc.character(at: i) == 0x09
             let length = isTab ? 1 : doc.rangeOfComposedCharacterSequence(at: i).length
             let next = isTab ? (column / tabWidth + 1) * tabWidth : column + 1
             // Only a tab is wider than one cell, so only a tab can hold `cell` inside it.
-            if next > cell { return rightEdge ? i + length : i }
+            if next > cell { return (rightEdge ? i + length : i, 0) }
             column = next
             i += length
         }
-        return end
+        return (end, max(cell - column, 0))
     }
 
     /// Start of the line holding `offset` (lines end at LF, CR or CRLF): rectangle columns count from it.

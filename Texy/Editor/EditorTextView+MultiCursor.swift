@@ -10,6 +10,8 @@ final class MultiCursorSession {
     var run: MultiUndoRun?
     /// The primary's text before marked text replaced it, restored by undo of the committed text.
     var markedOrigin: String?
+    /// The native insertion point is hidden: the primary is in virtual space.
+    var hidesNativeCaret = false
 }
 
 /// One undo step of multi-cursor edits: a run of keystrokes at every caret undoes as one.
@@ -86,10 +88,12 @@ final class MultiUndoRun {
 extension EditorTextView {
     // MARK: Caret state
 
-    /// Sets the carets; the native selection becomes the primary. One caret (or nil) is single-cursor mode.
+    /// Sets the carets; the native selection becomes the primary. One caret (or nil) is single-cursor
+    /// mode, unless that caret is in virtual space (pad > 0): the native selection can't stand there.
     func setCarets(_ set: CaretSet?) {
         let native = set?.primaryCaret.range
-        if let set, set.carets.count > 1 {
+        let wasPadded = primaryIsPadded
+        if let set, Self.needsMultiMode(set) {
             if carets == nil { startMultiCursor() }
             carets = set
             setNeedsDisplay(visibleRect)
@@ -101,22 +105,60 @@ extension EditorTextView {
             setSelectedRange(native)
             applyingCarets = false
         }
+        // The native insertion point hides while the primary is in virtual space (drawn by us there).
+        // (`dropCarets` restores it when leaving multi-cursor mode.)
+        if carets != nil, wasPadded != primaryIsPadded { updateInsertionPointStateAndRestartTimer(true) }
     }
 
-    /// Keeps only the primary, as the native selection.
+    /// More than one caret, or one in virtual space.
+    static func needsMultiMode(_ set: CaretSet) -> Bool {
+        set.carets.count > 1 || set.primaryCaret.pad > 0
+    }
+
+    /// The primary caret stands in virtual space (multi-cursor mode only).
+    var primaryIsPadded: Bool { (carets?.primaryCaret.pad ?? 0) > 0 }
+
+    /// The native insertion point would stand at the primary's offset (its line's content end) in
+    /// virtual space, so it hides there; `drawExtraCarets` draws the primary instead. Since macOS 14
+    /// NSTextView draws it with an `NSTextInsertionIndicator` subview (which ignores
+    /// `shouldDrawInsertionPoint`), made only once the window is key: so this runs after every
+    /// insertion point update in multi-cursor mode (`updateInsertionPointStateAndRestartTimer`).
+    func syncNativeCaret() {
+        guard let session = multiCursor else { return }
+        let hide = primaryIsPadded
+        guard hide || session.hidesNativeCaret else { return }
+        setNativeCaretHidden(hide)
+        session.hidesNativeCaret = hide
+    }
+
+    private func setNativeCaretHidden(_ hidden: Bool) {
+        for case let indicator as NSTextInsertionIndicator in subviews {
+            indicator.displayMode = hidden ? .hidden : .automatic
+        }
+    }
+
+    /// Whether the native insertion point is hidden for virtual space (checks).
+    var hidesNativeCaret: Bool { multiCursor?.hidesNativeCaret ?? false }
+
+    /// Keeps only the primary, as the native selection (out of virtual space).
     func collapseCarets() {
         guard let carets else { return }
-        setCarets(CaretSet([carets.primaryCaret], primary: 0))
+        setCarets(CaretSet([Caret(anchor: carets.primaryCaret.anchor, head: carets.primaryCaret.head)], primary: 0))
     }
 
     /// Leaves multi-cursor mode without touching the native selection (it is already the primary).
     func dropCarets() {
         guard carets != nil else { return }
         _ = commitMarkedText()
+        let hidden = hidesNativeCaret
         carets = nil
         if let observer = multiCursor?.observer { NotificationCenter.default.removeObserver(observer) }
         multiCursor = nil
         setNeedsDisplay(visibleRect)
+        if hidden {
+            setNativeCaretHidden(false)
+            updateInsertionPointStateAndRestartTimer(true)
+        }
     }
 
     /// Marked text at the primary was put in without undo (its undo comes with the commit, in
@@ -166,14 +208,14 @@ extension EditorTextView {
         let delta = storage.changeInLength
         let edited = storage.editedRange
         let shifted = set.shiftedForEdit(at: NSRange(location: edited.location, length: edited.length - delta),
-                                         changeInLength: delta)
+                                         changeInLength: delta, in: storage.mutableString)
         carets = shifted
         setNeedsDisplay(visibleRect)
-        if shifted.carets.count < 2 {
+        if !Self.needsMultiMode(shifted) {
             // Merged into one: leave multi-cursor mode once the edit is done (not inside processEditing).
             RunLoop.main.perform { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self, let carets = self.carets, carets.carets.count < 2 else { return }
+                    guard let self, let carets = self.carets, !Self.needsMultiMode(carets) else { return }
                     self.dropCarets()
                 }
             }
@@ -624,16 +666,29 @@ extension EditorTextView {
             // After scrolling: the mouse's window location in the view's new coordinates.
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
             let (head, headColumn) = columnPoint(at: point)
-            if let set = MultiCursor.rectangle(in: document, anchor: anchor, head: head, anchorColumn: anchorColumn,
-                                               headColumn: headColumn, tabWidth: tabSize) {
-                breakUndoCoalescing()
-                setCarets(set)
-            } else if !beeped {
+            if !setRectangle(anchor: anchor, head: head, anchorColumn: anchorColumn, headColumn: headColumn),
+               !beeped {
                 beeped = true
                 NSSound.beep()
             }
         }
-        if !dragged { applyAdded(base.adding(Caret(anchor))) }
+        // Past a line's end the caret stands in virtual space, at the mouse's column.
+        if !dragged {
+            applyAdded(base.adding(MultiCursor.clickCaret(at: anchor, column: anchorColumn, tabWidth: tabSize,
+                                                          in: document)))
+        }
+    }
+
+    /// ⌥-drag's column from `anchor` to `head` at the given display columns, with virtual space past
+    /// line ends. False (nothing changes) past the caret limit.
+    @discardableResult
+    func setRectangle(anchor: Int, head: Int, anchorColumn: Int, headColumn: Int) -> Bool {
+        guard let set = MultiCursor.rectangle(in: document, anchor: anchor, head: head, anchorColumn: anchorColumn,
+                                              headColumn: headColumn, tabWidth: tabSize, virtualSpace: true)
+        else { return false }
+        breakUndoCoalescing()
+        setCarets(set)
+        return true
     }
 
     /// The insertion offset under `point` (view coordinates), for the line, and the display column under
@@ -644,9 +699,7 @@ extension EditorTextView {
         let doc = document
         let offset = characterIndexForInsertion(at: point)
         let lineStart = MultiCursor.lineStart(at: offset, in: doc)
-        guard let layoutManager, let textContainer, let font else { return (offset, offset - lineStart) }
-        let space = (" " as NSString).size(withAttributes: [.font: font]).width
-        guard space > 0 else { return (offset, offset - lineStart) }
+        guard let layoutManager, let textContainer, let space = spaceWidth else { return (offset, offset - lineStart) }
         var segmentStart = lineStart
         var fragmentX: CGFloat = 0
         if offset > lineStart, doc.length > 0 {
@@ -662,6 +715,13 @@ extension EditorTextView {
     }
 
     // MARK: Drawing
+
+    /// Width of one space in the editor font: one column of virtual space. Nil without a usable font.
+    private var spaceWidth: CGFloat? {
+        guard let font else { return nil }
+        let width = (" " as NSString).size(withAttributes: [.font: font]).width
+        return width > 0 ? width : nil
+    }
 
     /// Indices of the carets whose characters fall in the visible character range (binary search).
     private func visibleCaretIndices(_ set: CaretSet) -> (indices: Range<Int>, chars: NSRange)? {
@@ -703,14 +763,17 @@ extension EditorTextView {
         }
     }
 
-    /// Draws the extra (non-primary) carets, 1 pt wide and not blinking; NSTextView draws the primary.
+    /// Draws the extra (non-primary) carets, 1 pt wide and not blinking; NSTextView draws the primary,
+    /// except in virtual space (it is hidden then, and drawn here). A caret in virtual space is drawn
+    /// pad space widths past its line's end.
     func drawExtraCarets(in rect: NSRect) {
         guard let set = carets, let (indices, _) = visibleCaretIndices(set) else { return }
         insertionPointColor.setFill()
         let origin = textContainerOrigin
-        for i in indices where i != set.primary {
+        let space = spaceWidth ?? 0
+        for i in indices where i != set.primary || set.carets[i].pad > 0 {
             guard let r = caretRect(at: set.carets[i].head) else { continue }
-            let caret = r.offsetBy(dx: origin.x, dy: origin.y)
+            let caret = r.offsetBy(dx: origin.x + CGFloat(set.carets[i].pad) * space, dy: origin.y)
             if caret.intersects(rect) { caret.fill() }
         }
     }

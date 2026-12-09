@@ -191,6 +191,11 @@ final class EditorTextView: NSTextView {
         hasDrawn = true
     }
 
+    override func updateInsertionPointStateAndRestartTimer(_ restartFlag: Bool) {
+        super.updateInsertionPointStateAndRestartTimer(restartFlag)
+        if carets != nil { syncNativeCaret() }
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         if let color = currentLineColor, let lineRect = currentLineRect() {

@@ -14,6 +14,12 @@ must cost nothing at startup and as little as possible while used.
 - Ways to get them:
   - **⌥-click** adds a cursor.
   - **⌥-drag** makes a column: a cursor on each line (zero-width drag), or a selection on each line.
+  - **Virtual space** (added 2026-12-09 at the owner's request): an ⌥-drag or ⌥-click past a line's end
+    puts the cursor in the empty space there, at the mouse's column. No text changes until something is
+    typed or pasted; then the line is padded with spaces up to that column first. ⌫ in virtual space moves
+    the cursor one column left without touching the text; ← does the same; any other move or Esc leaves the
+    line as it was. A drag with width selects short lines up to their end. ⌥⌘↑/↓ still stop at line ends.
+    One cursor in virtual space stays in multi-cursor mode.
   - **⌥⌘↑ / ⌥⌘↓** adds a cursor on the line above or below, at the same column.
   - **⌘D** adds the next match of the newest selection. With an empty cursor, it first selects the word,
     and from then on only whole-word matches count (as in Sublime and VS Code); a selection the user made

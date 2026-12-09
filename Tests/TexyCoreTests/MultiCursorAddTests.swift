@@ -100,8 +100,18 @@ struct MultiCursorAddTests {
         // Head at column 1 of line 1; the selection ends at the start of line 2, which it does not cover.
         let s = CaretSet([Caret(anchor: 8, head: 5)], primary: 0)!
         #expect(MultiCursor.addVertical(s, up: false, in: t)!.carets.last!.range == NSRange(location: 9, length: 0))
-        // Column 0: the new caret at 8 touches the selection end and merges into it, not onto line 3.
+    }
+    @Test func addBelowSkipsLineWhoseCaretWouldMergeIntoSelectionEnd() {
+        let t = "aaa\nbbb\nccc\nddd" as NSString
+        // Column 0 on line 2 (offset 8) touches the selection end and would merge, so the next line is used.
         let z = CaretSet([Caret(anchor: 4, head: 8)], primary: 0)!
-        #expect(MultiCursor.addVertical(z, up: false, in: t)!.carets.map(\.range) == [NSRange(location: 4, length: 4)])
+        let r = MultiCursor.addVertical(z, up: false, in: t)!
+        #expect(r.carets.map(\.range) == [NSRange(location: 4, length: 4), NSRange(location: 12, length: 0)])
+    }
+    @Test func addBelowIsNilWhenOnlyMergingLinesRemain() {
+        let t = "aaa\nbbb\nccc" as NSString
+        // Only line 2 is left and its column-0 caret merges into the selection end: nothing to add.
+        let z = CaretSet([Caret(anchor: 4, head: 8)], primary: 0)!
+        #expect(MultiCursor.addVertical(z, up: false, in: t) == nil)
     }
 }

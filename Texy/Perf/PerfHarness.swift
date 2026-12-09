@@ -24,8 +24,9 @@ import TexyCore
 /// - `refuse:<path>`: opens the file and reports whether a tab was added (it must not be).
 /// - `idle:<seconds>:<png>`: launches (restoring the session in `TEXY_SUPPORT_DIR`), waits, then
 ///   reports whether the launch page is still in front and writes the window's content to a PNG.
-/// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text,
-///   Esc), through the real key path where it matters; prints `multicheck=ok` or `multicheck=fail:<step>`.
+/// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text, the add
+///   commands, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
+///   `multicheck=fail:<step>`.
 /// `TEXY_PERF_DELAY=<seconds>` waits before the scenario (time to attach `xctrace record --attach`).
 /// Every timestamp is taken after Core Animation committed the frame (same observer as startup).
 @MainActor
@@ -242,6 +243,23 @@ enum PerfHarness {
                                    replacementRange: NSRange(location: NSNotFound, length: 0))
             }
 
+            // A catalog command's menu item, validated and performed as a click on it would be. (Synthetic
+            // key events don't do: AppKit matches them to key equivalents ignoring Shift, so ⌘D would hit
+            // Duplicate Line's ⌘⇧D. The real keys are checked by hand.)
+            @MainActor func command(_ id: CommandID) {
+                func find(_ menu: NSMenu) -> (NSMenu, Int)? {
+                    for (i, item) in menu.items.enumerated() {
+                        if (item.representedObject as? CommandID) == id { return (menu, i) }
+                        if let sub = item.submenu, let found = find(sub) { return found }
+                    }
+                    return nil
+                }
+                guard let main = NSApp.mainMenu, let (menu, i) = find(main) else { return print("multicheck: no item \(id.rawValue)") }
+                menu.update()
+                guard menu.items[i].isEnabled else { return print("multicheck: \(id.rawValue) disabled") }
+                menu.performActionForItem(at: i)
+            }
+
             typealias Step = (name: String, actions: [@MainActor () -> Void], check: @MainActor () -> Bool)
             let steps: [Step] = [
                 ("type", [{ start("ab\ncd\nef", carets: [0, 3, 6]) }, { key("X", code: 7) }, { key("Y", code: 16) }],
@@ -293,6 +311,23 @@ enum PerfHarness {
                      if !ok { print("multicheck undomenu: \(undoItem.title) \(text.validateMenuItem(undoItem)) \(text.validateMenuItem(redoItem))") }
                      return ok
                  }),
+                // ⌘D twice from a caret in "foo": the word, then its next match; typing replaces both.
+                ("nextmatch", [{ start("foo bar foo", carets: [1]) },
+                               { command(.cursorAddNextMatch) }, { command(.cursorAddNextMatch) },
+                               { key("x", code: 7) }],
+                 { doc.mutableString == "x bar x" && heads() == [1, 7] && indexOK() }),
+                ("addbelow", [{ start("abc\nabc", carets: [1]) },
+                              { command(.cursorAddBelow) },
+                              { key("-", code: 27) }],
+                 { doc.mutableString == "a-bc\na-bc" && heads() == [2, 7] && indexOK() }),
+                // Duplicate Line in multi-cursor mode collapses to the primary (the last added), then
+                // duplicates its line only.
+                ("linecmd", [{ start("ab\ncd\nef", carets: [0, 3]) }, { command(.lineDuplicate) }],
+                 { doc.mutableString == "ab\ncd\ncd\nef" && text.carets == nil && indexOK() }),
+                ("splitlines", [{ start("ab\ncd\nef", carets: [0]) },
+                                { text.setSelectedRange(NSRange(location: 0, length: 7)) },
+                                { command(.cursorSplitLines) }],
+                 { heads() == [2, 5, 7] }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),

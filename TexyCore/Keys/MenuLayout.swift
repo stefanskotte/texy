@@ -17,7 +17,9 @@ public enum MenuLayout {
                     [.fileReopenWithEncoding, .fileSaveWithEncoding], [.fileClose]]
         case .edit:
             return [[.editUndo, .editRedo], [.editCut, .editCopy, .editPaste, .editSelectAll],
-                    [.lineDuplicate, .lineDelete, .lineMoveUp, .lineMoveDown], [.editIndent, .editOutdent]]
+                    [.lineDuplicate, .lineDelete, .lineMoveUp, .lineMoveDown],
+                    [.cursorAddAbove, .cursorAddBelow, .cursorAddNextMatch, .cursorSplitLines],
+                    [.editIndent, .editOutdent]]
         case .find:
             return [[.findFind, .findReplace, .findNext, .findPrevious, .findUseSelection, .findJumpToSelection],
                     [.gotoLine]]

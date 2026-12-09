@@ -11,7 +11,7 @@ import Foundation
     // MARK: Conflicts
 
     @Test func freeComboHasNoConflict() {
-        #expect(ShortcutEdit.conflicts(assigning: [combo("cmd+shift+l")], to: .lineDuplicate, in: defaults).isEmpty)
+        #expect(ShortcutEdit.conflicts(assigning: [combo("cmd+shift+y")], to: .lineDuplicate, in: defaults).isEmpty)
     }
 
     @Test func comboOfAnotherCommandConflicts() {
@@ -181,11 +181,11 @@ import Foundation
         let s = try store()
         s.reloadIfChanged()
         var desired = s.keymap.shortcuts
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.lineDuplicate] = [combo("cmd+shift+y")]
         try s.save(desired: desired)
-        #expect(s.keymap.shortcuts[.lineDuplicate] == [combo("cmd+shift+l")])
+        #expect(s.keymap.shortcuts[.lineDuplicate] == [combo("cmd+shift+y")])
         let written = try JSONDecoder().decode([KeyBindingEntry].self, from: Data(contentsOf: s.url))
-        #expect(written == [KeyBindingEntry(keys: "cmd+shift+l", command: "line.duplicate")])
+        #expect(written == [KeyBindingEntry(keys: "cmd+shift+y", command: "line.duplicate")])
         // The watcher's reload after our own write changes nothing.
         #expect(s.reloadIfChanged() == false)
     }
@@ -200,12 +200,12 @@ import Foundation
         let s = KeybindingsStore(url: link, catalog: CommandCatalog.all)
         s.reloadIfChanged()
         var desired = s.keymap.shortcuts
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.lineDuplicate] = [combo("cmd+shift+y")]
         try s.save(desired: desired)
         let type = try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType
         #expect(type == .typeSymbolicLink)
         let written = try JSONDecoder().decode([KeyBindingEntry].self, from: Data(contentsOf: target))
-        #expect(written == [KeyBindingEntry(keys: "cmd+shift+l", command: "line.duplicate")])
+        #expect(written == [KeyBindingEntry(keys: "cmd+shift+y", command: "line.duplicate")])
         #expect(s.reloadIfChanged() == false)
     }
 
@@ -221,7 +221,7 @@ import Foundation
 
     @Test func resetAllWritesAnEmptyList() throws {
         let s = try store()
-        try Data(#"[{"keys":"cmd+shift+l","command":"line.duplicate"}]"#.utf8).write(to: s.url)
+        try Data(#"[{"keys":"cmd+shift+y","command":"line.duplicate"}]"#.utf8).write(to: s.url)
         s.reloadIfChanged()
         try s.resetAll()
         #expect(try JSONDecoder().decode([KeyBindingEntry].self, from: Data(contentsOf: s.url)) == [])
@@ -231,7 +231,7 @@ import Foundation
     @Test func externalEditIsPickedUpWithItsIssues() throws {
         let s = try store()
         s.reloadIfChanged()
-        try Data(#"[{"keys":"cmd+shift+l","command":"nope"}]"#.utf8).write(to: s.url)
+        try Data(#"[{"keys":"cmd+shift+y","command":"nope"}]"#.utf8).write(to: s.url)
         #expect(s.reloadIfChanged() == true)
         #expect(s.keymap.issues.count == 1)
     }
@@ -249,7 +249,7 @@ import Foundation
     /// After every step the written file reloads to exactly the desired map, with no issues.
     @Test func multiStepEditsRoundTripCleanly() throws {
         let s = try store()
-        try Data(#"[{"keys":"cmd+shift+l","command":"line.duplicate"},{"keys":"cmd+t","command":null}]"#.utf8).write(to: s.url)
+        try Data(#"[{"keys":"cmd+shift+y","command":"line.duplicate"},{"keys":"cmd+t","command":null}]"#.utf8).write(to: s.url)
         s.reloadIfChanged()
         #expect(s.keymap.issues.isEmpty)
 
@@ -274,11 +274,11 @@ import Foundation
     /// The write check itself: entries that don't reload to the desired map are refused.
     @Test func entriesThatDontRoundTripAreRefused() {
         var desired = Dictionary(uniqueKeysWithValues: CommandCatalog.all.map { ($0.id, $0.defaultKeys) })
-        desired[.lineDuplicate] = [combo("cmd+shift+l")]
+        desired[.lineDuplicate] = [combo("cmd+shift+y")]
         let good = Keymap.diff(catalog: CommandCatalog.all, desired: desired)
         #expect(KeybindingsStore.verify(good, desired: desired, catalog: CommandCatalog.all))
         #expect(!KeybindingsStore.verify([], desired: desired, catalog: CommandCatalog.all))
-        let withIssue = good + [KeyBindingEntry(keys: "cmd+shift+l", command: "nope")]
+        let withIssue = good + [KeyBindingEntry(keys: "cmd+shift+y", command: "nope")]
         #expect(!KeybindingsStore.verify(withIssue, desired: desired, catalog: CommandCatalog.all))
     }
 

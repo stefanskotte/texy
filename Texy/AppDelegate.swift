@@ -317,10 +317,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         enabled[.fileClose] = { [weak self] in self?.windowController?.acceptsCommands ?? false }
 
-        // Line commands act on the active editor.
-        func editor(_ id: CommandID, _ body: @escaping (EditorTextView) -> Void) {
+        // Line commands act on the active editor, on one caret (the primary): they collapse first.
+        // The cursor commands add carets, so they don't.
+        func editor(_ id: CommandID, collapsing: Bool = true, _ body: @escaping (EditorTextView) -> Void) {
             h[id] = { [weak self] in
                 guard let wc = self?.windowController, wc.editorAvailable, let text = wc.activeTextView else { return }
+                if collapsing { text.collapseCarets() }
                 body(text)
             }
             enabled[id] = { [weak self] in self?.windowController?.editorAvailable ?? false }
@@ -331,8 +333,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor(.lineMoveDown) { $0.moveLine(up: false) }
         editor(.editIndent) { $0.indent() }
         editor(.editOutdent) { $0.outdent() }
+        editor(.cursorAddAbove, collapsing: false) { $0.addCursor(above: true) }
+        editor(.cursorAddBelow, collapsing: false) { $0.addCursor(above: false) }
+        editor(.cursorAddNextMatch, collapsing: false) { $0.addNextMatch() }
+        editor(.cursorSplitLines, collapsing: false) { $0.splitIntoLines() }
         h[.gotoLine] = { [weak self] in
             guard let wc = self?.windowController, wc.editorAvailable else { return }
+            wc.activeTextView?.collapseCarets()
             wc.goToLine()
         }
         enabled[.gotoLine] = { [weak self] in self?.windowController?.editorAvailable ?? false }
@@ -368,11 +375,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Agent (spec 7.6).
         h[.agentOpen] = { [weak self] in
             guard let self, self.windowController?.editorAvailable == true else { return }
+            self.windowController?.activeTextView?.collapseCarets()
             self.agentController()?.open()
         }
         enabled[.agentOpen] = { [weak self] in self?.windowController?.editorAvailable ?? false }
         h[.agentRepeatLast] = { [weak self] in
             guard let self, self.windowController?.editorAvailable == true else { return }
+            self.windowController?.activeTextView?.collapseCarets()
             self.agentController()?.repeatLast()
         }
         enabled[.agentRepeatLast] = { [weak self] in

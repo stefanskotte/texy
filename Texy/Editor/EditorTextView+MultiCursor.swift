@@ -462,6 +462,99 @@ extension EditorTextView {
         super.selectAll(sender)
     }
 
+    // MARK: Adding carets
+
+    /// The carets, or the native selection as one caret in single-cursor mode.
+    var currentCarets: CaretSet {
+        if let carets { return carets }
+        let r = selectedRange()
+        return CaretSet([Caret(anchor: r.location, head: NSMaxRange(r))], primary: 0)!
+    }
+
+    /// Sets a set built by an add command (nil beeps) and shows its primary.
+    private func applyAdded(_ set: CaretSet?) {
+        guard let set else { return NSSound.beep() }
+        breakUndoCoalescing()
+        setCarets(set)
+        scrollRangeToVisible(NSRange(location: set.primaryCaret.head, length: 0))
+    }
+
+    /// ⌥⌘↑ / ⌥⌘↓.
+    func addCursor(above: Bool) {
+        applyAdded(MultiCursor.addVertical(currentCarets, up: above, in: document))
+    }
+
+    /// ⌘D.
+    func addNextMatch() {
+        applyAdded(MultiCursor.addNextMatch(currentCarets, in: document))
+    }
+
+    /// ⌘⇧L.
+    func splitIntoLines() {
+        applyAdded(MultiCursor.splitIntoLines(currentCarets, in: document))
+    }
+
+    /// The find bar and the Find menu work on the native selection: one caret first.
+    override func performFindPanelAction(_ sender: Any?) {
+        if carets != nil { collapseCarets() }
+        super.performFindPanelAction(sender)
+    }
+
+    override func performTextFinderAction(_ sender: Any?) {
+        if carets != nil { collapseCarets() }
+        super.performTextFinderAction(sender)
+    }
+
+    // MARK: Mouse
+
+    /// ⌥-click adds an empty caret where the mouse went down; ⌥-drag replaces the carets with a column
+    /// from the mouse-down point to the mouse, updated as the mouse moves.
+    func optionMouseDown(with event: NSEvent) {
+        guard let window else { return }
+        if window.firstResponder !== self { window.makeFirstResponder(self) }
+        let start = convert(event.locationInWindow, from: nil)
+        let (anchor, anchorColumn) = columnPoint(at: start)
+        let base = currentCarets
+        var dragged = false, beeped = false
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+                                          inMode: .eventTracking, dequeue: true) {
+            if next.type == .leftMouseUp { break }
+            let point = convert(next.locationInWindow, from: nil)
+            if !dragged {
+                // A few points of slack, so a click that wobbles is still a click.
+                guard hypot(point.x - start.x, point.y - start.y) >= 3 else { continue }
+                dragged = true
+            }
+            autoscroll(with: next)
+            let (head, headColumn) = columnPoint(at: point)
+            if let set = MultiCursor.rectangle(in: document, anchor: anchor, head: head,
+                                               anchorColumn: anchorColumn, headColumn: headColumn) {
+                breakUndoCoalescing()
+                setCarets(set)
+            } else if !beeped {
+                beeped = true
+                NSSound.beep()
+            }
+        }
+        if !dragged { applyAdded(base.adding(Caret(anchor))) }
+    }
+
+    /// The insertion offset under `point` (view coordinates) and its UTF-16 column from the line start.
+    /// Past the end of a line the column keeps growing by one per space width, so a column dragged
+    /// across short lines keeps the mouse's column (the model clamps it to each line).
+    private func columnPoint(at point: NSPoint) -> (offset: Int, column: Int) {
+        let doc = document
+        let offset = characterIndexForInsertion(at: point)
+        var column = offset - MultiCursor.lineStart(at: offset, in: doc)
+        let atLineEnd = offset >= doc.length || isLineTerminator(at: offset)
+        if atLineEnd, let font, let end = caretRect(at: offset) {
+            let x = point.x - textContainerOrigin.x
+            let space = (" " as NSString).size(withAttributes: [.font: font]).width
+            if space > 0, x > end.minX + space / 2 { column += Int(((x - end.minX) / space).rounded()) }
+        }
+        return (offset, column)
+    }
+
     // MARK: Drawing
 
     /// Indices of the carets whose characters fall in the visible character range (binary search).

@@ -439,6 +439,11 @@ extension MultiCursor {
         return CaretSet(carets, primary: head < anchor ? 0 : carets.count - 1)
     }
 
+    /// Start of the line holding `offset` (lines end at LF, CR or CRLF): rectangle columns count from it.
+    public static func lineStart(at offset: Int, in doc: NSString) -> Int {
+        LineCommands.lineStart(in: doc, at: offset)
+    }
+
     /// The word containing or touching `offset`, or nil.
     private static func wordRange(at offset: Int, in doc: NSString) -> NSRange? {
         var lo = offset, hi = offset

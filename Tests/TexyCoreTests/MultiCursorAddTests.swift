@@ -225,4 +225,51 @@ struct MultiCursorAddTests {
         let z = CaretSet([Caret(anchor: 4, head: 8)], primary: 0)!
         #expect(MultiCursor.addVertical(z, up: false, in: t) == nil)
     }
+    @Test func rectanglePastEndPads() {
+        let doc = "ab\nabcd\na" as NSString
+        // drag at display column 6 from line 0 to line 2, zero width
+        let s = MultiCursor.rectangle(in: doc, anchor: 2, head: 9, anchorColumn: 6, headColumn: 6, virtualSpace: true)!
+        #expect(s.carets.map(\.head) == [2, 7, 9])
+        #expect(s.carets.map(\.pad) == [4, 2, 5])
+        #expect(s.carets.allSatisfy { $0.isEmpty })
+    }
+    @Test func rectangleWithWidthClampsShortLines() {
+        let doc = "abcdefgh\nab" as NSString
+        let s = MultiCursor.rectangle(in: doc, anchor: 2, head: 11, anchorColumn: 2, headColumn: 6, virtualSpace: true)!
+        #expect(s.carets.map(\.range) == [NSRange(location: 2, length: 4), NSRange(location: 11, length: 0)])
+        #expect(s.carets.map(\.pad) == [0, 0])
+    }
+    @Test func rectangleWithoutVirtualSpaceNeverPads() {
+        let doc = "ab\nabcd\na" as NSString
+        let s = MultiCursor.rectangle(in: doc, anchor: 2, head: 9, anchorColumn: 6, headColumn: 6)!
+        #expect(s.carets.map(\.head) == [2, 7, 9])
+        #expect(s.carets.map(\.pad) == [0, 0, 0])
+    }
+    @Test func rectangleVirtualSpacePadsPastTabExpandedWidth() {
+        // "\tx" is 5 cells wide at tab width 4: column 8 is 3 past its end.
+        let doc = "\tx\nabcdefghij" as NSString
+        let s = MultiCursor.rectangle(in: doc, anchor: 0, head: 3, anchorColumn: 8, headColumn: 8, tabWidth: 4,
+                                      virtualSpace: true)!
+        #expect(s.carets.map(\.head) == [2, 11])
+        #expect(s.carets.map(\.pad) == [3, 0])
+    }
+    @Test func mergingPaddedCaretsKeepsTheLaterOnesPad() {
+        let s = CaretSet([Caret(anchor: 2, head: 2, pad: 4)], primary: 0)!.adding(Caret(anchor: 2, head: 2, pad: 7))!
+        #expect(s.carets == [Caret(anchor: 2, head: 2, pad: 7)])
+        let t = CaretSet([Caret(anchor: 2, head: 2, pad: 4)], primary: 0)!.adding(Caret(2))!
+        #expect(t.carets == [Caret(2)])
+    }
+    @Test func addingKeepsPadOfAPaddedCaret() {
+        let s = CaretSet([Caret(0)], primary: 0)!.adding(Caret(anchor: 2, head: 2, pad: 3))!
+        #expect(s.primaryCaret.pad == 3)
+        #expect(Caret(anchor: 2, head: 2, pad: 3) != Caret(2))
+    }
+    @Test func clickCaretPadsOnlyPastTheLineEnd() {
+        let doc = "ab\n\tx\nabcd" as NSString
+        #expect(MultiCursor.clickCaret(at: 2, column: 6, tabWidth: 4, in: doc) == Caret(anchor: 2, head: 2, pad: 4))
+        #expect(MultiCursor.clickCaret(at: 2, column: 2, tabWidth: 4, in: doc) == Caret(2))
+        #expect(MultiCursor.clickCaret(at: 1, column: 6, tabWidth: 4, in: doc) == Caret(1))   // not at content end
+        #expect(MultiCursor.clickCaret(at: 5, column: 7, tabWidth: 4, in: doc) == Caret(anchor: 5, head: 5, pad: 2))
+        #expect(MultiCursor.clickCaret(at: 10, column: 9, tabWidth: 4, in: doc) == Caret(anchor: 10, head: 10, pad: 5))
+    }
 }

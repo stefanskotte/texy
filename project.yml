@@ -9,7 +9,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.1"
+    MARKETING_VERSION: "0.1.2"
     # Sparkle compares CFBundleVersion to decide what's newer: keep it equal to the version.
     CURRENT_PROJECT_VERSION: $(MARKETING_VERSION)
     # Debug is ad-hoc signed; Release is signed with the team's Developer ID.

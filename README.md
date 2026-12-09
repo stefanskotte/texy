@@ -28,9 +28,9 @@ Measured on an M1 Pro MacBook Pro with a Release build. See [docs/perf.md](docs/
 
 ![A Windows-1251 file, detected and shown as Windows-1251 in the status bar](docs/images/encoding.png)
 
-**Multiple cursors.** ⌥-click to add a cursor, ⌥-drag for a column, ⌥⌘↑/↓ (or ⌃⇧↑/↓) to add one above or below, ⌘D to add the next match, ⌃⌘G to select every match, and ⌘⇧L to split a selection into lines. Typing, deleting, copy and paste work at every cursor, and undo takes back a whole typing run at once. Esc goes back to one cursor. Single-cursor typing and startup cost the same as before.
+**Multiple cursors.** ⌥-click to add a cursor, ⌥-drag for a column, ⌥⌘↑/↓ (or ⌃⇧↑/↓) to add one above or below, ⌘D to add the next match, ⌃⌘G to select every match, and ⌘⇧L to split a selection into lines. Typing, deleting, copy and paste work at every cursor, and undo takes back a whole typing run at once. Esc goes back to one cursor. An ⌥-drag or ⌥-click past the end of a line goes into virtual space: the line is padded with spaces only when you type, so trailing comments line up. Single-cursor typing and startup cost the same as before.
 
-![Select All Matches (⌃⌘G) renames every "config" at once, then an ⌥-drag makes a column of cursors that comments out three lines](docs/images/multi-cursor.gif)
+![Select All Matches (⌃⌘G) renames every "config" at once, then an ⌥-drag past the line ends adds lined-up comments on three lines](docs/images/multi-cursor.gif)
 
 **Settings window, or plain JSON.** Everything in the Settings window (⌘,) is stored in `settings.json` and `keybindings.json`, and edits to those files show up immediately. Every keyboard shortcut can be changed: click it, press the new keys, and conflicts are flagged.
 

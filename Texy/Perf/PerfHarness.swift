@@ -24,6 +24,10 @@ import TexyCore
 /// - `refuse:<path>`: opens the file and reports whether a tab was added (it must not be).
 /// - `idle:<seconds>:<png>`: launches (restoring the session in `TEXY_SUPPORT_DIR`), waits, then
 ///   reports whether the launch page is still in front and writes the window's content to a PNG.
+/// - `multitype:<path>:<cursors>:<count>`: opens the file, puts a caret at the start of each of its first
+///   `cursors` lines (`MultiCursor.rectangle`, columns 0/0), then sends keys as `type:` does; also prints
+///   `multitype_per_key_ms` (median) and `multitype_max_ms`. `multitype:<path>:spread:<count>`: two carets,
+///   at the start of the first and of the last line (one storage edit spanning the whole file).
 /// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text, the add
 ///   commands, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
 ///   `multicheck=fail:<step>`.
@@ -62,6 +66,9 @@ enum PerfHarness {
         case "idle": idle(seconds: Double(parts[1]) ?? 5, png: parts[safe: 2])
         case "hscroll": open(parts[1]) { tab in hscroll(tab) }
         case "snapshot": open(parts[1]) { _ in snapshot(to: parts[2]) }
+        case "multitype":
+            let rest = (parts[safe: 2] ?? "").split(separator: ":").map(String.init)
+            open(parts[1]) { tab in multitype(in: tab, cursors: rest[safe: 0] ?? "2", count: Int(rest[safe: 1] ?? "") ?? 100) }
         case "multicheck": multicheck()
         default: fatalError("unknown TEXY_PERF scenario \(spec)")
         }
@@ -165,16 +172,47 @@ enum PerfHarness {
         finish()
     }
 
-    private static func type(in tab: Tab, count: Int) {
-        guard let view = tab.view, let window = wc.window else { return finish() }
-        // TEXY_PERF_CARET=mid types at the end of the middle line instead of at the end of the text.
-        var end = tab.storage.length
-        if ProcessInfo.processInfo.environment["TEXY_PERF_CARET"] == "mid" {
-            let s = tab.storage.mutableString
-            end = s.lineRange(for: NSRange(location: end / 2, length: 0)).upperBound - 1
+    /// Carets at the starts of the first `cursors` lines (or, for `spread`, of the first and the last
+    /// line), then keys as `type:` sends them.
+    private static func multitype(in tab: Tab, cursors: String, count: Int) {
+        guard let view = tab.view else { return finish() }
+        let doc = tab.storage.mutableString
+        let set: CaretSet?
+        if cursors == "spread" {
+            let last = doc.lineRange(for: NSRange(location: max(doc.length - 1, 0), length: 0)).location
+            set = CaretSet([Caret(0), Caret(last)], primary: 1)
+        } else {
+            var start = 0
+            for _ in 1..<max(Int(cursors) ?? 2, 1) { start = doc.lineRange(for: NSRange(location: start, length: 0)).upperBound }
+            set = MultiCursor.rectangle(in: doc, anchor: 0, head: start, anchorColumn: 0, headColumn: 0)
         }
-        view.text.setSelectedRange(NSRange(location: end, length: 0))
-        view.text.scrollRangeToVisible(NSRange(location: end, length: 0))
+        guard let set else { print("multitype: no carets"); return finish() }
+        view.text.window?.makeFirstResponder(view.text)
+        view.text.setCarets(set)
+        view.text.scrollRangeToVisible(set.primaryCaret.range)
+        report("multitype_carets", Double(view.text.carets?.carets.count ?? 1))
+        type(in: tab, count: count, placeCaret: false) { samples in
+            let sorted = samples.sorted()
+            guard !sorted.isEmpty else { return }
+            report("multitype_per_key_ms", sorted[(sorted.count - 1) / 2])
+            report("multitype_max_ms", sorted.last!)
+            report("multitype_carets_after", Double(view.text.carets?.carets.count ?? 1))
+        }
+    }
+
+    private static func type(in tab: Tab, count: Int, placeCaret: Bool = true,
+                             done: (@MainActor ([Double]) -> Void)? = nil) {
+        guard let view = tab.view, let window = wc.window else { return finish() }
+        if placeCaret {
+            // TEXY_PERF_CARET=mid types at the end of the middle line instead of at the end of the text.
+            var end = tab.storage.length
+            if ProcessInfo.processInfo.environment["TEXY_PERF_CARET"] == "mid" {
+                let s = tab.storage.mutableString
+                end = s.lineRange(for: NSRange(location: end / 2, length: 0)).upperBound - 1
+            }
+            view.text.setSelectedRange(NSRange(location: end, length: 0))
+            view.text.scrollRangeToVisible(NSRange(location: end, length: 0))
+        }
         var samples: [Double] = []
         var cpu: [Double] = []
         var sent = 0
@@ -182,6 +220,7 @@ enum PerfHarness {
             guard sent < count else {
                 summarize("key", samples)
                 summarize("key_cpu", cpu)
+                done?(samples)
                 report("length_after", Double(tab.storage.length))
                 if let png = ProcessInfo.processInfo.environment["TEXY_PERF_SNAPSHOT"] { return snapshot(to: png) }
                 return finish()

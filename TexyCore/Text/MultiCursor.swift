@@ -375,6 +375,41 @@ extension MultiCursor {
         return nil
     }
 
+    /// Select All Matches. An empty primary first takes its word. Then every literal, case-sensitive,
+    /// non-overlapping match of the primary's text in the whole document joins the existing carets. Nil
+    /// with no word, with nothing new to add, or when the result would pass the limit.
+    public static func selectAllMatches(_ set: CaretSet, in doc: NSString) -> CaretSet? {
+        var base = set
+        let primary = set.primaryCaret
+        if primary.isEmpty {
+            guard let word = wordRange(at: primary.head, in: doc) else { return nil }
+            var carets = set.carets
+            carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
+            guard let selected = CaretSet(carets, primary: set.primary) else { return nil }
+            base = selected
+        }
+        let needle = doc.substring(with: base.primaryCaret.range)
+        guard !needle.isEmpty else { return nil }
+        var carets = base.carets
+        var added = 0
+        var searchStart = 0
+        while searchStart < doc.length {
+            let found = doc.range(of: needle, options: .literal,
+                                  range: NSRange(location: searchStart, length: doc.length - searchStart))
+            if found.location == NSNotFound { break }
+            if let blocker = caretOverlapping(found, in: base) {
+                searchStart = max(found.location + 1, NSMaxRange(blocker.range))
+                continue
+            }
+            carets.append(Caret(anchor: found.location, head: NSMaxRange(found)))
+            added += 1
+            if carets.count > CaretSet.limit { return nil }
+            searchStart = NSMaxRange(found)
+        }
+        guard added > 0 else { return nil }
+        return CaretSet(carets, primary: base.primary)
+    }
+
     /// For each selection, an empty caret at the end of every line it touches (at the selection's end on
     /// the last one). Empty carets stay. Nil when the result would pass the limit.
     public static func splitIntoLines(_ set: CaretSet, in doc: NSString) -> CaretSet? {

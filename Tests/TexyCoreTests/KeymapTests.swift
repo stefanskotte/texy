@@ -21,6 +21,9 @@ import Foundation
         #expect(km.command(for: combo("cmd+alt+up")) == .cursorAddAbove)
         #expect(km.command(for: combo("cmd+alt+down")) == .cursorAddBelow)
         #expect(km.command(for: combo("cmd+shift+l")) == .cursorSplitLines)
+        #expect(km.command(for: combo("ctrl+cmd+g")) == .cursorSelectAllMatches)
+        #expect(km.command(for: combo("ctrl+shift+up")) == .cursorAddAbove)
+        #expect(km.command(for: combo("ctrl+shift+down")) == .cursorAddBelow)
     }
 
     @Test func noDuplicateDefaultKeys() {

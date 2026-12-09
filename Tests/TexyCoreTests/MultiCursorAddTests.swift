@@ -13,6 +13,22 @@ struct MultiCursorAddTests {
         let three = MultiCursor.addNextMatch(two, in: t)!
         #expect(MultiCursor.addNextMatch(three, in: t) == nil)  // all three taken
     }
+    @Test func selectAllMatchesFromWord() {
+        let t = "foo bar foo foofoo" as NSString
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(9)], primary: 0)!, in: t)!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3),
+                                          NSRange(location: 12, length: 3), NSRange(location: 15, length: 3)])
+        #expect(s.primary == 1)
+    }
+    @Test func selectAllMatchesNonOverlapping() {
+        let s = MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 2)], primary: 0)!, in: "aaaaa")!
+        #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 2), NSRange(location: 2, length: 2)])
+    }
+    @Test func selectAllMatchesNilWhenNothingNewOrOverLimit() {
+        #expect(MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 3)], primary: 0)!, in: "foo bar") == nil)
+        let many = String(repeating: "x ", count: 10_001) as NSString
+        #expect(MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 1)], primary: 0)!, in: many) == nil)
+    }
     @Test func nextMatchWraps() {
         let s = CaretSet([Caret(anchor: 8, head: 11)], primary: 0)!
         #expect(MultiCursor.addNextMatch(s, in: "foo bar foo")!.carets.count == 2)

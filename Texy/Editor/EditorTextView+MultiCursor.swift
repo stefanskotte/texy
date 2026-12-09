@@ -490,6 +490,11 @@ extension EditorTextView {
         applyAdded(MultiCursor.addNextMatch(currentCarets, in: document))
     }
 
+    /// ⌃⌘G.
+    func selectAllMatches() {
+        applyAdded(MultiCursor.selectAllMatches(currentCarets, in: document))
+    }
+
     /// ⌘⇧L.
     func splitIntoLines() {
         applyAdded(MultiCursor.splitIntoLines(currentCarets, in: document))

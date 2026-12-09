@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor(.cursorAddAbove, collapsing: false) { $0.addCursor(above: true) }
         editor(.cursorAddBelow, collapsing: false) { $0.addCursor(above: false) }
         editor(.cursorAddNextMatch, collapsing: false) { $0.addNextMatch() }
+        editor(.cursorSelectAllMatches, collapsing: false) { $0.selectAllMatches() }
         editor(.cursorSplitLines, collapsing: false) { $0.splitIntoLines() }
         h[.gotoLine] = { [weak self] in
             guard let wc = self?.windowController, wc.editorAvailable else { return }

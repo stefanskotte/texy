@@ -14,6 +14,9 @@ final class DocumentLines: NSObject, NSTextStorageDelegate {
     private(set) var index: LineIndex
     /// After each edit of the characters, once the index is current (session autosave).
     var onEdit: (() -> Void)?
+    /// A multi-cursor edit is being applied: it updates the index from its replacements
+    /// (`applyEdits`), so the storage's single edited range (the union of all of them) is not rescanned.
+    var skipsStorageEdits = false
 
     init(storage: NSTextStorage) {
         index = LineIndex(text: storage.mutableString)   // mutableString: no copy
@@ -27,9 +30,16 @@ final class DocumentLines: NSObject, NSTextStorageDelegate {
         // Text storages of editor documents are only edited on the main thread.
         nonisolated(unsafe) let text: NSString = textStorage.mutableString
         MainActor.assumeIsolated {
+            guard !skipsStorageEdits else { return }
             index.applyEdit(editedRange: editedRange, changeInLength: delta, in: text)
             onEdit?()
         }
+    }
+
+    /// The index update for a multi-cursor edit: `replacements` ascending, in the old text's coordinates.
+    func applyEdits(_ replacements: [Replacement], in text: NSString) {
+        index.applyEdits(replacements, in: text)
+        onEdit?()
     }
 }
 
@@ -121,6 +131,7 @@ final class Tab {
     /// to become one the editor can't display). The views are created again on the next activation.
     func dropView() {
         if let view {
+            view.text.setCarets(nil)   // removes the multi-cursor observer
             NotificationCenter.default.removeObserver(view.text)
             view.scroll.removeFromSuperview()
             if let layoutManager = view.text.layoutManager { storage.removeLayoutManager(layoutManager) }

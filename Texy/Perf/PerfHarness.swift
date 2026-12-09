@@ -234,25 +234,33 @@ enum PerfHarness {
                 NSApp.sendEvent(event)
             }
             func heads() -> [Int]? { text.carets?.carets.map(\.head) }
+            // The line index, kept from the replacements of each multi-cursor edit, matches a fresh one.
+            @MainActor func indexOK() -> Bool { tab.lines.index == LineIndex(text: doc.mutableString) }
+            @MainActor func undoAll() { while tab.undoManager.canUndo { _ = text.tryToPerform(Selector(("undo:")), with: nil) } }
+            func mark(_ s: String) {
+                text.setMarkedText(s, selectedRange: NSRange(location: (s as NSString).length, length: 0),
+                                   replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
 
             typealias Step = (name: String, actions: [@MainActor () -> Void], check: @MainActor () -> Bool)
             let steps: [Step] = [
                 ("type", [{ start("ab\ncd\nef", carets: [0, 3, 6]) }, { key("X", code: 7) }, { key("Y", code: 16) }],
-                 { doc.mutableString == "XYab\nXYcd\nXYef" && heads() == [2, 7, 12] }),
+                 { doc.mutableString == "XYab\nXYcd\nXYef" && heads() == [2, 7, 12] && indexOK() }),
                 // ⌘Z's menu action, sent up the responder chain from the editor as the menu would (a
                 // synthesized ⌘Z key event finds no key window when the app was launched in the background).
-                ("undo", [{ _ = text.tryToPerform(Selector(("undo:")), with: nil) }],
-                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil }),
+                ("undo", [{ start("ab\ncd\nef", carets: [0, 3, 6]) }, { key("X", code: 7) }, { key("Y", code: 16) },
+                          { _ = text.tryToPerform(Selector(("undo:")), with: nil) }],
+                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil && !tab.undoManager.canUndo && indexOK() }),
                 ("undo", [{ key("Z", code: 6) }],
                  { doc.mutableString == "Zab\ncd\nef" && text.carets == nil }),
                 ("delete", [{ start("ab\ncd\nef", carets: [1, 4, 7]) }, { key("\u{7F}", code: 51) }],
-                 { doc.mutableString == "b\nd\nf" && heads() == [0, 2, 4] }),
+                 { doc.mutableString == "b\nd\nf" && heads() == [0, 2, 4] && indexOK() }),
                 ("paste", [{
                     start("b\nd\nf", carets: [0, 2, 4])
                     pasteboard.clearContents()
                     pasteboard.setString("1\n2\n3", forType: .string)
                 }, { text.paste(nil) }],
-                 { doc.mutableString == "1b\n2d\n3f" && heads() == [1, 4, 7] }),
+                 { doc.mutableString == "1b\n2d\n3f" && heads() == [1, 4, 7] && indexOK() }),
                 ("marked", [{ start("ab\ncd\nef", carets: [0, 3]) }, {
                     text.setMarkedText("\u{B4}", selectedRange: NSRange(location: 1, length: 0),
                                        replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -260,6 +268,15 @@ enum PerfHarness {
                     text.insertText("\u{E9}", replacementRange: NSRange(location: NSNotFound, length: 0))
                 }],
                  { doc.mutableString == "\u{E9}ab\n\u{E9}cd\nef" && heads() == [1, 5] && !text.hasMarkedText() }),
+                // Leaving multi-cursor mode mid-composition (Esc, then a selection change): undo goes all
+                // the way back to the start text, with no stray marked character.
+                ("markedcollapse", [{ start("ab\ncd\nef", carets: [0, 3]) }, { key("X", code: 7) }, { mark("\u{B4}") },
+                                    { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }, { undoAll() }],
+                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil && !text.hasMarkedText() && indexOK() }),
+                ("markedcollapse", [{ start("ab\ncd\nef", carets: [2, 5]) }, { key("X", code: 7) }, { mark("\u{B4}") },
+                                    { mark("\u{B4}e") }, { text.setSelectedRange(NSRange(location: 0, length: 0)) },
+                                    { undoAll() }],
+                 { doc.mutableString == "ab\ncd\nef" && text.carets == nil && !text.hasMarkedText() && indexOK() }),
                 ("esc", [{ start("ab\ncd\nef", carets: [0, 3]) },
                          { text.doCommand(by: #selector(NSResponder.cancelOperation(_:))) }],
                  { text.carets == nil && text.selectedRange() == NSRange(location: 3, length: 0) }),

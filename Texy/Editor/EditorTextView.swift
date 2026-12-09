@@ -130,7 +130,11 @@ final class EditorTextView: NSTextView {
 
     @objc private func storageDidProcessEditing(_ note: Notification) {
         guard let storage = textStorage, storage.editedMask.contains(.editedCharacters) else { return }
-        if storage.editedRange.location == 0, storage.editedRange.length == storage.length { widestLine = 0 }
+        // A full replace resets the width; a multi-cursor edit's range spans its first to last caret,
+        // which can be the whole text without replacing it.
+        if !applyingMultiEdit, storage.editedRange.location == 0, storage.editedRange.length == storage.length {
+            widestLine = 0
+        }
         scheduleWidthUpdate()
     }
 

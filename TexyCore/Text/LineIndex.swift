@@ -60,6 +60,60 @@ public struct LineIndex: Sendable, Equatable {
         length = text.length
     }
 
+    /// Updates the index after several replacements made as one edit (multiple carets). `replacements`
+    /// are ascending, non-overlapping and in the old text's coordinates; `text` is the new text. Only
+    /// the replaced text is rescanned, never the text between replacements; the line starts are
+    /// shifted in one pass, as `applyEdit` shifts those after its edit.
+    public mutating func applyEdits(_ replacements: [Replacement], in text: NSString) {
+        var total = 0
+        var previousEnd = 0
+        for r in replacements {
+            guard r.range.location >= previousEnd, NSMaxRange(r.range) <= length else {
+                self = LineIndex(text: text)
+                return
+            }
+            previousEnd = NSMaxRange(r.range)
+            total += (r.string as NSString).length - r.range.length
+        }
+        guard text.length == length + total else {
+            self = LineIndex(text: text)
+            return
+        }
+        guard !replacements.isEmpty else { return }
+
+        // A start s depends only on characters s-1 and s: for each replacement the starts in
+        // [loc, oldEnd] (old coordinates) are dropped and [loc, newEnd] (new coordinates) is rescanned.
+        // Replacements that touch share a window, so no start is scanned twice.
+        let old = lineStarts
+        var result: [Int] = []
+        result.reserveCapacity(old.count + replacements.count)
+        result.append(0)
+        var next = 1          // next old start to copy (old[0] == 0 is always kept)
+        var delta = 0         // new minus old, before the current window
+        var i = 0
+        while i < replacements.count {
+            let loc = replacements[i].range.location
+            let newLoc = loc + delta
+            var oldEnd = NSMaxRange(replacements[i].range)
+            var windowDelta = (replacements[i].string as NSString).length - replacements[i].range.length
+            while i + 1 < replacements.count, replacements[i + 1].range.location <= oldEnd {
+                i += 1
+                oldEnd = NSMaxRange(replacements[i].range)
+                windowDelta += (replacements[i].string as NSString).length - replacements[i].range.length
+            }
+            // Starts before the window, shifted.
+            let first = Self.lowerBound(old, max(loc, 1), from: next)
+            if first > next { result.append(contentsOf: old[next..<first].lazy.map { $0 + delta }) }
+            next = Self.lowerBound(old, oldEnd + 1, from: first)
+            delta += windowDelta
+            result.append(contentsOf: Self.scanStarts(in: text, from: max(newLoc, 1), through: oldEnd + delta))
+            i += 1
+        }
+        if next < old.count { result.append(contentsOf: old[next...].lazy.map { $0 + delta }) }
+        lineStarts = result
+        length = text.length
+    }
+
     /// Number of decimal digits in `n` (at least 1); sizes the line-number gutter.
     public static func digitCount(of n: Int) -> Int {
         var n = max(n, 0), digits = 1
@@ -69,8 +123,8 @@ public struct LineIndex: Sendable, Equatable {
 
     // MARK: Private
 
-    private static func lowerBound(_ a: [Int], _ value: Int) -> Int {
-        var lo = 0, hi = a.count
+    private static func lowerBound(_ a: [Int], _ value: Int, from start: Int = 0) -> Int {
+        var lo = start, hi = a.count
         while lo < hi {
             let mid = (lo + hi) / 2
             if a[mid] < value { lo = mid + 1 } else { hi = mid }

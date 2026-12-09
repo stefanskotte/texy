@@ -153,6 +153,98 @@ struct LineIndexTests {
         }
     }
 
+    // MARK: applyEdits (several replacements as one edit)
+
+    /// Applies `replacements` (old coordinates, ascending) to `text`, updates an index of the old text
+    /// with `applyEdits`, and returns it with a fresh index of the new text.
+    private func edited(_ text: String, _ replacements: [Replacement]) -> (updated: [Int], fresh: [Int]) {
+        let doc = NSMutableString(string: text)
+        var idx = LineIndex(text: doc)
+        for r in replacements.reversed() { doc.replaceCharacters(in: r.range, with: r.string) }
+        idx.applyEdits(replacements, in: doc)
+        #expect(idx.length == doc.length)
+        return (idx.lineStarts, LineIndex(text: doc).lineStarts)
+    }
+
+    private func at(_ location: Int, _ length: Int, _ string: String) -> Replacement {
+        Replacement(range: NSRange(location: location, length: length), string: string)
+    }
+
+    private func at(_ location: Int, _ string: String) -> Replacement { at(location, 0, string) }
+
+    @Test func applyEditsAtFirstAndLastLineOfALongText() {
+        let text = (0..<1000).map { "line \($0)" }.joined(separator: "\n")
+        let lastLine = (text as NSString).range(of: "line 999").location
+        let length = (text as NSString).length
+        let cases: [[Replacement]] = [
+            [at(0, "X"), at(lastLine, "X")],
+            [at(0, "X\n"), at(length, "\nY")],                  // splits lines at both ends
+            [at(4, 1, ""), at(lastLine - 1, 1, "")],              // joins line 998 and 999
+            [at(0, 6, ""), at(length - 3, 3, "a\r\nb\rc")],       // deletes, CRLF and CR
+        ]
+        for c in cases {
+            let r = edited(text, c)
+            #expect(r.updated == r.fresh)
+        }
+    }
+
+    @Test func applyEditsWithCRLF() {
+        // Splitting and forming CRLF pairs at the edges of replacements.
+        let cases: [(String, [Replacement])] = [
+            ("a\r\nb\r\nc", [at(1, 1, ""), at(5, 1, "")]),     // CR removed: the LF alone ends the line
+            ("a\rb\rc", [at(2, "\n"), at(4, "\n")]),            // LF after CR: CR LF counts once
+            ("a\r\nb\r\nc", [at(2, "x"), at(5, "y")]),          // between CR and LF: both break
+            ("ab\ncd\nef", [at(1, 1, "\r"), at(2, 1, "\n"), at(6, "\r\n")]),  // touching replacements
+        ]
+        for (text, c) in cases {
+            let r = edited(text, c)
+            #expect(r.updated == r.fresh, "\(text.debugDescription)")
+        }
+    }
+
+    @Test func applyEditsJoinsAndSplitsLines() {
+        let text = "ab\ncd\nef\ngh"
+        for c in [[at(2, 1, ""), at(8, 1, "")],                    // joins two pairs of lines
+                  [at(1, "\n"), at(4, "\n\n"), at(10, "\r")],     // splits three lines
+                  [at(0, 11, "")],                                   // one replacement, everything
+                  [at(2, 4, " "), at(9, 2, "\n\n")]] {
+            let r = edited(text, c)
+            #expect(r.updated == r.fresh)
+        }
+    }
+
+    @Test func applyEditsMatchesAFreshIndexForRandomCaretEdits() {
+        var rng = SplitMix64(seed: 42)
+        let alphabet: [String] = ["a", "b", "\n", "\r", "\r\n", " "]
+        for step in 0..<500 {
+            var text = ""
+            for _ in 0..<Int(rng.next() % 40) { text += alphabet[Int(rng.next() % UInt64(alphabet.count))] }
+            let length = (text as NSString).length
+            var replacements: [Replacement] = []
+            var position = 0
+            while position <= length, replacements.count < 6 {
+                position += Int(rng.next() % 6)
+                guard position <= length else { break }
+                let deleted = min(Int(rng.next() % 3), length - position)
+                var insert = ""
+                for _ in 0..<Int(rng.next() % 3) { insert += alphabet[Int(rng.next() % UInt64(alphabet.count))] }
+                replacements.append(at(position, deleted, insert))
+                position += deleted + Int(rng.next() % 2)   // sometimes touching the next one
+            }
+            let r = edited(text, replacements)
+            if r.updated != r.fresh {
+                Issue.record("step \(step): \(text.debugDescription) \(replacements)")
+                return
+            }
+        }
+    }
+
+    @Test func applyEditsWithInconsistentInputRebuilds() {
+        var idx = LineIndex(text: "ab\ncd")
+        idx.applyEdits([at(0, "x")], in: "x\nyy\nzz")   // length doesn't match the replacements
+        #expect(idx.lineStarts == LineIndex(text: "x\nyy\nzz").lineStarts)
+    }
+
     @Test func digitCount() {
         #expect(LineIndex.digitCount(of: 1) == 1)
         #expect(LineIndex.digitCount(of: 9) == 1)

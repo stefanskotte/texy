@@ -518,3 +518,67 @@
   - If 1,000 carets cost more than 50 ms per key, profile with `scripts/trace-perf.sh` and fix it before
     finishing. The usual suspects are per-caret layout calls and drawing outside the visible rect.
 - [ ] **Step 6: Commit.** `git commit -m "perf: multi-cursor measurements"`
+
+### Task 7: Select All Matches and Sublime's add-cursor keys
+
+Added at the owner's request after Task 5. The spec's Goals list both.
+
+**Files:**
+- Modify: `TexyCore/Text/MultiCursor.swift`
+- Modify: `TexyCore/Keys/CommandCatalog.swift`, `TexyCore/Keys/MenuLayout.swift`
+- Modify: `Texy/AppDelegate.swift`, `Texy/Editor/EditorTextView+MultiCursor.swift`
+- Modify: `Texy/Perf/PerfHarness.swift`, to extend `multicheck`
+- Test: `Tests/TexyCoreTests/MultiCursorAddTests.swift`, `MenuLayoutTests.swift`, `KeymapTests.swift` (and
+  `KeyComboTests` catalog count)
+
+**Interfaces:**
+- Consumes: `CaretSet`, `CaretSet.limit`, the word-under-caret logic of `addNextMatch`, and the
+  `editor(..., collapsing: false)` handler helper and `applyAdded` in the view.
+- Produces:
+  - **`public static func selectAllMatches(_ set: CaretSet, in doc: NSString) -> CaretSet?`**
+    - With an empty primary, take the word under or next to it, as `addNextMatch` does. If there is no
+      word, return nil.
+    - Find every literal, case-sensitive, non-overlapping match of the primary's text in the whole
+      document, scanning from offset 0. This one-shot command may scan the document.
+    - The result is all the matches plus the existing carets. The primary is the match equal to the old
+      primary's range.
+    - Return nil when the result would exceed `limit`, or when nothing new is added.
+  - **Command:** `.cursorSelectAllMatches = CommandID("cursor.selectAllMatches")`, "Select All
+    Matches", default `ctrl+cmd+g`. It goes in the Edit section right after `.cursorAddNextMatch`.
+  - **Default keys:** `.cursorAddAbove` becomes `keys("cmd+alt+up", "ctrl+shift+up")` and
+    `.cursorAddBelow` becomes `keys("cmd+alt+down", "ctrl+shift+down")`.
+
+- [ ] **Step 1: Write the failing tests.**
+
+  ```swift
+  @Test func selectAllMatchesFromWord() {
+      let t = "foo bar foo foofoo" as NSString
+      let s = MultiCursor.selectAllMatches(CaretSet([Caret(9)], primary: 0)!, in: t)!
+      #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 3), NSRange(location: 8, length: 3),
+                                        NSRange(location: 12, length: 3), NSRange(location: 15, length: 3)])
+      #expect(s.primary == 1)
+  }
+  @Test func selectAllMatchesNonOverlapping() {
+      let s = MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 2)], primary: 0)!, in: "aaaaa")!
+      #expect(s.carets.map(\.range) == [NSRange(location: 0, length: 2), NSRange(location: 2, length: 2)])
+  }
+  @Test func selectAllMatchesNilWhenNothingNewOrOverLimit() {
+      #expect(MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 3)], primary: 0)!, in: "foo bar") == nil)
+      let many = String(repeating: "x ", count: 10_001) as NSString
+      #expect(MultiCursor.selectAllMatches(CaretSet([Caret(anchor: 0, head: 1)], primary: 0)!, in: many) == nil)
+  }
+  ```
+
+  Also:
+  - `KeymapTests`: `ctrl+cmd+g` resolves to `.cursorSelectAllMatches`, and `ctrl+shift+up`/`down` resolve
+    to add above and below.
+  - `MenuLayoutTests`: the new item sits right after Add Next Match.
+- [ ] **Step 2: Run the new tests to confirm they fail.** Run `scripts/test.sh MultiCursorAddTests` and
+  `scripts/test.sh KeymapTests`.
+- [ ] **Step 3: Implement** the model function, the catalog entries, the menu entry, the handler
+  (`collapsing: false`) and an `EditorTextView.selectAllMatches()` that beeps on nil.
+- [ ] **Step 4: Extend `multicheck`.** Add a "selectall" step: "foo bar foo" with the caret at 1, Select
+  All Matches through its menu item, then type "x". Expect "x bar x".
+- [ ] **Step 5: Run `scripts/test.sh` and `scripts/measure-perf.sh multicheck`.** Expected: exit 0, and
+  `perf multicheck=ok`.
+- [ ] **Step 6: Commit.** `git commit -m "editor: Select All Matches; Sublime add-cursor keys"`

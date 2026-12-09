@@ -17,6 +17,10 @@ must cost nothing at startup and as little as possible while used.
   - **⌥⌘↑ / ⌥⌘↓** adds a cursor on the line above or below, at the same column.
   - **⌘D** adds the next match of the newest selection. With an empty cursor, it first selects the word.
   - **⌘⇧L** puts a cursor at the end of each line that the selection touches.
+  - **⌃⌘G** (Select All Matches) selects every match of the newest selection at once. With an empty
+    cursor, it first takes the word under it. Past 10,000 matches it beeps and adds nothing. (Added
+    2026-12-09 at the owner's request.)
+  - **⌃⇧↑ / ⌃⇧↓** (Sublime's keys) are second defaults for add cursor above and below, next to ⌥⌘↑/↓.
   - All five go in the command catalog, so they can be rebound in Key Bindings and appear in the Edit
     menu. None of these keys is bound in Texy today.
 - **Editing at every cursor:**

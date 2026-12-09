@@ -79,4 +79,19 @@ struct MultiCursorAddTests {
         let doc = String(repeating: "\n", count: CaretSet.limit + 5) as NSString
         #expect(MultiCursor.rectangle(in: doc, anchor: 0, head: doc.length, anchorColumn: 0, headColumn: 0) == nil)
     }
+    @Test func addVerticalStepsFromSelectionEdge() {
+        let t = "aaa\nbbb\nccc\nddd" as NSString
+        // Selection from line 1 start to line 2 col 2, head on the lower line.
+        let sel = CaretSet([Caret(anchor: 4, head: 10)], primary: 0)!
+        let up = MultiCursor.addVertical(sel, up: true, in: t)!
+        #expect(up.carets.map(\.range) == [NSRange(location: 2, length: 0), NSRange(location: 4, length: 6)])
+        let down = MultiCursor.addVertical(CaretSet([Caret(anchor: 10, head: 4)], primary: 0)!, up: false, in: t)!
+        #expect(down.carets.last!.range == NSRange(location: 12, length: 0))
+    }
+    @Test func rectangleLeftwardDragKeepsDirection() {
+        let t = "abcd\nabcd" as NSString
+        let r = MultiCursor.rectangle(in: t, anchor: 3, head: 6, anchorColumn: 3, headColumn: 1)!
+        #expect(r.carets.map(\.anchor) == [3, 8])
+        #expect(r.carets.map(\.head) == [1, 6])
+    }
 }

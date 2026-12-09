@@ -408,7 +408,7 @@ extension MultiCursor {
         let primary = set.primaryCaret
         let column = primary.goalColumn ?? primary.head - LineCommands.lineStart(in: doc, at: primary.head)
         let edge = up ? set.carets[0] : set.carets[set.carets.count - 1]
-        guard let target = verticalTarget(from: edge.head, column: column, up: up, in: doc) else { return nil }
+        guard let target = verticalTarget(from: up ? edge.range.location : NSMaxRange(edge.range), column: column, up: up, in: doc) else { return nil }
         var caret = Caret(target)
         caret.goalColumn = column
         return set.adding(caret)
@@ -420,13 +420,12 @@ extension MultiCursor {
                                  anchorColumn: Int, headColumn: Int) -> CaretSet? {
         var start = LineCommands.lineStart(in: doc, at: min(anchor, head))
         let lastStart = LineCommands.lineStart(in: doc, at: max(anchor, head))
-        let forward = headColumn >= anchorColumn
         var carets: [Caret] = []
         while true {
             if carets.count >= CaretSet.limit { return nil }
             let a = clamped(start, anchorColumn, in: doc)
             let h = clamped(start, headColumn, in: doc)
-            carets.append(forward ? Caret(anchor: a, head: h) : Caret(anchor: h, head: a))
+            carets.append(Caret(anchor: a, head: h))
             if start >= lastStart { break }
             start = LineCommands.lineEnd(in: doc, from: start)
         }

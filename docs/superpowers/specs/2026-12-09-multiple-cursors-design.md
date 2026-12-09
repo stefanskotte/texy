@@ -112,7 +112,8 @@ must cost nothing at startup and as little as possible while used.
 ## Measured
 
 2026-12-09, this Mac (Release builds, ad-hoc signed; temporary `TEXY_SUPPORT_DIR`). Base is 3318f9e (main
-before this feature), head is feat/multicursor. Base and head were run alternately; the 1-minute
+before this feature), head is feat/multicursor (the startup and single-cursor gates at 8d1f59c plus the
+harness, before Task 7 landed). Base and head were run alternately; the 1-minute
 `vm.loadavg` is given for each block. Fixture: `build/fixtures/1m.csv` (1M rows, 61.7M UTF-16 units).
 
 - **Startup** (`scripts/measure-startup.sh 10`, direct exec, empty support folder; 3 rounds × 10 runs,
@@ -123,19 +124,37 @@ before this feature), head is feat/multicursor. Base and head were run alternate
   (+3.9%); main-thread CPU per key, base 7.2 ms, head 7.3 ms (+1.4%). Rounds: base 10.3 / 10.4 / 10.2,
   head 10.7 / 11.1 / 9.6 (load 2.4–11.8). **Pass** (within 10%).
 - **Multi-cursor typing** (`scripts/measure-perf.sh multitype:<1M CSV>:<cursors>:100 3`; carets at the
-  starts of the first lines; median of 3 runs; load 3.3–5.0):
+  starts of the first lines; 100 keys, every 20th an Enter). The controls and spread rows are a second
+  session of 2 rounds × 3 runs (6 runs per row, load 3.7–10.2). The head build there includes Task 7
+  (45834de, Select All Matches), which doesn't touch the typing path. Per key is the median of the
+  per-run medians. Max is the range of the per-run maxima. `multitype_multi_mode` and
+  `multitype_carets_after` confirm the mode and that every caret survived the keys.
 
-  | Carets | Per key (median) | Max | Main-thread CPU per key |
-  |---|---|---|---|
-  | 1 (single-cursor mode, line 1; control) | 19.3 ms | | 13.9 ms |
-  | 2 adjacent | 20.4 ms | | 14.5 ms |
-  | 2 spread (first and last line, `spread`) | 21.7 ms | 35.6–58.4 ms | 17.4 ms |
-  | 10 | 22.6 ms | 38.5–49.3 ms | 17.0 ms |
-  | 1,000 | 28.7 ms | 51.7–77.1 ms | 27.7 ms |
+  | Carets | View follows | Per key | CPU per key | Max per key |
+  |---|---|---|---|---|
+  | 1 at line 1 (single-cursor mode; control) | top | 19.5 ms | 13.5 ms | 38.5–57.7 ms |
+  | 2 adjacent, lines 1–2 | top | 19.4 ms | 14.6 ms | 31.2–45.7 ms |
+  | 2 spread, first and last line, `spreadtop` | top | 23.1 ms | 17.5 ms | 40.9–53.1 ms |
+  | 2 spread, first and last line, `spread` | end | 22.3 ms | 16.5 ms | 38.7–51.7 ms |
+  | 10, lines 1–10 (first session, 3 runs) | line 10 | 22.6 ms | 17.0 ms | 38.5–49.3 ms |
+  | 1,000, lines 1–1,000 (6 runs in two sessions) | line 1,000 | 28.2 ms | 27.2 ms | 51.7–77.1 ms |
 
-  1,000 carets are under the 50 ms per key limit. Typing at the start of this file costs about twice as
-  much as typing at its end even with one caret in single-cursor mode (19.3 ms against 10.7 ms): every
-  edit there shifts the million line starts after it and the layout behind it. Against that control, the
-  spread pair (one storage edit whose edited range covers the whole file) costs 1.12×, and 2 adjacent
-  carets 1.06×. Invalidating the union range is not a measurable cost, so the edit stays one
-  `beginEditing`/`endEditing` pair.
+  - 1,000 carets: 28.2 ms per key, under the 50 ms limit. The slowest key in each run took 52–77 ms, so
+    single frames of 3–4 display refreshes still happen at this count.
+  - Where the carets are matters more than how many there are. One caret at line 1, in plain
+    single-cursor mode, costs 19.5 ms against 10.7 ms at the end of the file: an edit there shifts
+    the million line starts after it and the layout behind it.
+  - Spread against single-cursor typing at the end of the file is 2.1× (22.3 against 10.7 ms). The
+    viewport isn't the variable: `spread` and `spreadtop` differ by under 1 ms.
+  - With viewport and line-1 edit matched (`spreadtop` against 2 adjacent), the far caret costs
+    +3.7 ms per key (1.19×) and +2.9 ms CPU (1.20×).
+  - Profile (`scripts/trace-perf.sh 'Time Profiler'`, samples under `keyDown`, 100 keys): `spreadtop`
+    has 1,110 samples, 2 adjacent 738. The difference is in
+    `-[NSLayoutManager invalidateDisplayForCharacterRange:]` → `_ensureLayoutCompleteForVisibleRect…`:
+    598 samples against 25.
+  - The cause is the one storage edit. Its edited range runs from line 1 to the last line, about 61.7M
+    characters, and NSLayoutManager invalidates display over that whole union. The `spread` profile
+    shows the same frame: 422 of 1,008 samples.
+  - The edit stays one `beginEditing`/`endEditing` pair. The union costs about 3.7 ms per key, about
+    1.2×, at this file size. Splitting far-apart replacements into separate edits would trade it for
+    a layout pass and a set of notifications per region, against the decision above.

@@ -27,7 +27,8 @@ import TexyCore
 /// - `multitype:<path>:<cursors>:<count>`: opens the file, puts a caret at the start of each of its first
 ///   `cursors` lines (`MultiCursor.rectangle`, columns 0/0), then sends keys as `type:` does; also prints
 ///   `multitype_per_key_ms` (median) and `multitype_max_ms`. `multitype:<path>:spread:<count>`: two carets,
-///   at the start of the first and of the last line (one storage edit spanning the whole file).
+///   at the start of the first and of the last line (one storage edit spanning the whole file), the view
+///   following the last; `spreadtop`: the same carets, the view following the first.
 /// - `multicheck`: multi-cursor editing in an untitled tab (type, undo, delete, paste, marked text, the add
 ///   commands, a line command, Esc), through the real key path where it matters; prints `multicheck=ok` or
 ///   `multicheck=fail:<step>`.
@@ -178,9 +179,10 @@ enum PerfHarness {
         guard let view = tab.view else { return finish() }
         let doc = tab.storage.mutableString
         let set: CaretSet?
-        if cursors == "spread" {
+        if cursors == "spread" || cursors == "spreadtop" {
+            // The primary (which the view follows) is the last caret for `spread`, the first for `spreadtop`.
             let last = doc.lineRange(for: NSRange(location: max(doc.length - 1, 0), length: 0)).location
-            set = CaretSet([Caret(0), Caret(last)], primary: 1)
+            set = CaretSet([Caret(0), Caret(last)], primary: cursors == "spread" ? 1 : 0)
         } else {
             var start = 0
             for _ in 1..<max(Int(cursors) ?? 2, 1) { start = doc.lineRange(for: NSRange(location: start, length: 0)).upperBound }
@@ -191,12 +193,14 @@ enum PerfHarness {
         view.text.setCarets(set)
         view.text.scrollRangeToVisible(set.primaryCaret.range)
         report("multitype_carets", Double(view.text.carets?.carets.count ?? 1))
+        report("multitype_multi_mode", view.text.carets != nil ? 1 : 0)
         type(in: tab, count: count, placeCaret: false) { samples in
             let sorted = samples.sorted()
             guard !sorted.isEmpty else { return }
             report("multitype_per_key_ms", sorted[(sorted.count - 1) / 2])
             report("multitype_max_ms", sorted.last!)
             report("multitype_carets_after", Double(view.text.carets?.carets.count ?? 1))
+            report("multitype_multi_mode_after", view.text.carets != nil ? 1 : 0)
         }
     }
 

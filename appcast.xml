@@ -7,6 +7,23 @@
     <language>en</language>
     <!-- releases: newest first, added by scripts/publish-release.sh -->
     <item>
+      <title>Texy 0.1.3</title>
+      <pubDate>Wed, 09 Dec 2026 13:40:14 GMT</pubDate>
+      <sparkle:version>0.1.3</sparkle:version>
+      <sparkle:shortVersionString>0.1.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.3</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<p dir="auto">Virtual space for multiple cursors.</p>
+<ul dir="auto">
+<li>⌥-drag or ⌥-click past the end of a line puts the cursor in the empty space there, at the mouse's column. The line is padded with spaces only when you type or paste, so trailing comments line up across lines of different lengths.</li>
+<li>⌫ and ← in virtual space move the cursor back without touching the text. Esc or any other move leaves the line as it was. Return never leaves trailing spaces.</li>
+<li>Dead keys (´, ¨, ^ …) and input methods pad first, like normal typing, and undo cleanly.</li>
+</ul>
+<p dir="auto">Known limit: with word wrap on, a cursor in virtual space can sit past the right edge after the window is narrowed.</p>]]></description>
+      <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.3/Texy-0.1.3.dmg" length="3839483" type="application/x-apple-diskimage"
+                 sparkle:edSignature="sSA974QhjPCjrR7Ela59jgWbTyFjN88lSneIRQCXeb/+zTFdgrGqq+u/f0SecFVrr9kLiR/pNGt0Xmn+N+wzAw=="/>
+    </item>
+    <item>
       <title>Texy 0.1.2</title>
       <pubDate>Wed, 09 Dec 2026 12:12:19 GMT</pubDate>
       <sparkle:version>0.1.2</sparkle:version>

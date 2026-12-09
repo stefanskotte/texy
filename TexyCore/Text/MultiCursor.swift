@@ -275,22 +275,13 @@ extension MultiCursor {
             if !extend, !caret.isEmpty { head = NSMaxRange(caret.range) }
             else if head < doc.length { head = unitEnd(after: head, in: doc) }
         case .up, .down:
-            let start = LineCommands.lineStart(in: doc, at: head)
-            let column = caret.goalColumn ?? head - start
+            let column = caret.goalColumn ?? head - LineCommands.lineStart(in: doc, at: head)
             goal = column
-            if motion == .up {
-                if start == 0 { head = 0; goal = nil } else {
-                    let prev = LineCommands.previousLineStart(in: doc, before: start)
-                    head = clamped(prev, column, in: doc)
-                }
+            if let target = verticalTarget(from: head, column: column, up: motion == .up, in: doc) {
+                head = target
             } else {
-                let next = LineCommands.lineEnd(in: doc, from: head)
-                if next >= doc.length, LineCommands.contentEnd(in: doc, from: head) >= doc.length {
-                    head = doc.length
-                    goal = nil
-                } else {
-                    head = clamped(next, column, in: doc)
-                }
+                head = motion == .up ? 0 : doc.length
+                goal = nil
             }
         case .wordLeft:
             while head > 0 {
@@ -320,6 +311,18 @@ extension MultiCursor {
         return out
     }
 
+    /// Offset at `column` on the line above or below the line holding `head`, or nil on the first or last line.
+    private static func verticalTarget(from head: Int, column: Int, up: Bool, in doc: NSString) -> Int? {
+        if up {
+            let start = LineCommands.lineStart(in: doc, at: head)
+            if start == 0 { return nil }
+            return clamped(LineCommands.previousLineStart(in: doc, before: start), column, in: doc)
+        }
+        let next = LineCommands.lineEnd(in: doc, from: head)
+        if next >= doc.length, LineCommands.contentEnd(in: doc, from: head) >= doc.length { return nil }
+        return clamped(next, column, in: doc)
+    }
+
     /// `lineStart + column`, limited to the line's content and snapped down to a character boundary.
     private static func clamped(_ lineStart: Int, _ column: Int, in doc: NSString) -> Int {
         let end = LineCommands.contentEnd(in: doc, from: lineStart)
@@ -332,5 +335,131 @@ extension MultiCursor {
         let range = doc.rangeOfComposedCharacterSequence(at: offset)
         guard let scalar = doc.substring(with: range).unicodeScalars.first else { return false }
         return scalar == "_" || CharacterSet.alphanumerics.contains(scalar)
+    }
+}
+
+// MARK: Adding carets
+
+extension MultiCursor {
+    /// Cmd-D. An empty primary caret selects its word. Otherwise adds the next occurrence of the primary's
+    /// text, searching forward from the last caret and wrapping once. Nil when nothing new is found.
+    public static func addNextMatch(_ set: CaretSet, in doc: NSString) -> CaretSet? {
+        let primary = set.primaryCaret
+        if primary.isEmpty {
+            guard let word = wordRange(at: primary.head, in: doc) else { return nil }
+            var carets = set.carets
+            carets[set.primary] = Caret(anchor: word.location, head: NSMaxRange(word))
+            return CaretSet(carets, primary: set.primary)
+        }
+        guard set.carets.count < CaretSet.limit else { return nil }
+        let needle = doc.substring(with: primary.range)
+        let length = (needle as NSString).length
+        let from = NSMaxRange(set.carets[set.carets.count - 1].range)
+        // Forward to the end, then wrap: matches may start before `from` but must not pass it by more
+        // than they overlap the last caret.
+        let phases = [NSRange(location: from, length: doc.length - from),
+                      NSRange(location: 0, length: min(doc.length, from + length - 1))]
+        for phase in phases {
+            var searchStart = phase.location
+            while searchStart < NSMaxRange(phase) {
+                let found = doc.range(of: needle, options: .literal,
+                                      range: NSRange(location: searchStart, length: NSMaxRange(phase) - searchStart))
+                if found.location == NSNotFound { break }
+                if let blocker = caretOverlapping(found, in: set) {
+                    searchStart = max(found.location + 1, NSMaxRange(blocker.range))
+                    continue
+                }
+                return set.adding(Caret(anchor: found.location, head: NSMaxRange(found)))
+            }
+        }
+        return nil
+    }
+
+    /// For each selection, an empty caret at the end of every line it touches (at the selection's end on
+    /// the last one). Empty carets stay. Nil when the result would pass the limit.
+    public static func splitIntoLines(_ set: CaretSet, in doc: NSString) -> CaretSet? {
+        var out: [Caret] = []
+        var primary = 0
+        for (index, caret) in set.carets.enumerated() {
+            if caret.isEmpty {
+                out.append(Caret(caret.head))
+            } else {
+                let r = caret.range
+                var start = LineCommands.lineStart(in: doc, at: r.location)
+                while true {
+                    let end = LineCommands.contentEnd(in: doc, from: start)
+                    if end >= NSMaxRange(r) { out.append(Caret(NSMaxRange(r))); break }
+                    out.append(Caret(max(end, r.location)))
+                    start = LineCommands.lineEnd(in: doc, from: start)
+                    if start >= NSMaxRange(r) { break }
+                    if out.count > CaretSet.limit { return nil }
+                }
+            }
+            if out.count > CaretSet.limit { return nil }
+            if index == set.primary { primary = out.count - 1 }
+        }
+        return CaretSet(out, primary: primary)
+    }
+
+    /// Alt-Cmd-Up/Down. Adds an empty caret above the topmost or below the bottommost caret, at the
+    /// primary's column. Nil on the first or last line, or at the limit.
+    public static func addVertical(_ set: CaretSet, up: Bool, in doc: NSString) -> CaretSet? {
+        guard set.carets.count < CaretSet.limit else { return nil }
+        let primary = set.primaryCaret
+        let column = primary.goalColumn ?? primary.head - LineCommands.lineStart(in: doc, at: primary.head)
+        let edge = up ? set.carets[0] : set.carets[set.carets.count - 1]
+        guard let target = verticalTarget(from: edge.head, column: column, up: up, in: doc) else { return nil }
+        var caret = Caret(target)
+        caret.goalColumn = column
+        return set.adding(caret)
+    }
+
+    /// Alt-drag. One caret per line from the anchor's line to the head's line, covering the columns
+    /// (UTF-16, from each line start) clamped to the line. The primary is on the head's line.
+    public static func rectangle(in doc: NSString, anchor: Int, head: Int,
+                                 anchorColumn: Int, headColumn: Int) -> CaretSet? {
+        var start = LineCommands.lineStart(in: doc, at: min(anchor, head))
+        let lastStart = LineCommands.lineStart(in: doc, at: max(anchor, head))
+        let forward = headColumn >= anchorColumn
+        var carets: [Caret] = []
+        while true {
+            if carets.count >= CaretSet.limit { return nil }
+            let a = clamped(start, anchorColumn, in: doc)
+            let h = clamped(start, headColumn, in: doc)
+            carets.append(forward ? Caret(anchor: a, head: h) : Caret(anchor: h, head: a))
+            if start >= lastStart { break }
+            start = LineCommands.lineEnd(in: doc, from: start)
+        }
+        return CaretSet(carets, primary: head < anchor ? 0 : carets.count - 1)
+    }
+
+    /// The word containing or touching `offset`, or nil.
+    private static func wordRange(at offset: Int, in doc: NSString) -> NSRange? {
+        var lo = offset, hi = offset
+        if offset < doc.length, isWord(at: offset, in: doc) {
+            // inside or at the start of a word
+        } else if offset > 0, isWord(at: unitStart(before: offset, in: doc), in: doc) {
+            // at the end of a word
+        } else {
+            return nil
+        }
+        while lo > 0 {
+            let s = unitStart(before: lo, in: doc)
+            if !isWord(at: s, in: doc) { break }
+            lo = s
+        }
+        while hi < doc.length, isWord(at: hi, in: doc) { hi = unitEnd(after: hi, in: doc) }
+        return NSRange(location: lo, length: hi - lo)
+    }
+
+    /// A caret whose range overlaps `range`. Carets are sorted and disjoint, so this is a binary search.
+    private static func caretOverlapping(_ range: NSRange, in set: CaretSet) -> Caret? {
+        var lo = 0, hi = set.carets.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if NSMaxRange(set.carets[mid].range) > range.location { hi = mid } else { lo = mid + 1 }
+        }
+        guard lo < set.carets.count, set.carets[lo].range.location < NSMaxRange(range) else { return nil }
+        return set.carets[lo]
     }
 }

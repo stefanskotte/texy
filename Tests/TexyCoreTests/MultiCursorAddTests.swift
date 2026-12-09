@@ -93,5 +93,15 @@ struct MultiCursorAddTests {
         let r = MultiCursor.rectangle(in: t, anchor: 3, head: 6, anchorColumn: 3, headColumn: 1)!
         #expect(r.carets.map(\.anchor) == [3, 8])
         #expect(r.carets.map(\.head) == [1, 6])
+        #expect(r.primary == 1)
+    }
+    @Test func addBelowSelectionEndingAtLineStartUsesNextLine() {
+        let t = "aaa\nbbb\nccc\nddd" as NSString
+        // Head at column 1 of line 1; the selection ends at the start of line 2, which it does not cover.
+        let s = CaretSet([Caret(anchor: 8, head: 5)], primary: 0)!
+        #expect(MultiCursor.addVertical(s, up: false, in: t)!.carets.last!.range == NSRange(location: 9, length: 0))
+        // Column 0: the new caret at 8 touches the selection end and merges into it, not onto line 3.
+        let z = CaretSet([Caret(anchor: 4, head: 8)], primary: 0)!
+        #expect(MultiCursor.addVertical(z, up: false, in: t)!.carets.map(\.range) == [NSRange(location: 4, length: 4)])
     }
 }

@@ -408,14 +408,15 @@ extension MultiCursor {
         let primary = set.primaryCaret
         let column = primary.goalColumn ?? primary.head - LineCommands.lineStart(in: doc, at: primary.head)
         let edge = up ? set.carets[0] : set.carets[set.carets.count - 1]
-        guard let target = verticalTarget(from: up ? edge.range.location : NSMaxRange(edge.range), column: column, up: up, in: doc) else { return nil }
+        guard let target = verticalTarget(from: up ? edge.range.location : max(NSMaxRange(edge.range) - (edge.isEmpty ? 0 : 1), 0), column: column, up: up, in: doc) else { return nil }
         var caret = Caret(target)
         caret.goalColumn = column
         return set.adding(caret)
     }
 
     /// Alt-drag. One caret per line from the anchor's line to the head's line, covering the columns
-    /// (UTF-16, from each line start) clamped to the line. The primary is on the head's line.
+    /// (UTF-16, from each line start) clamped to the line. The primary is on the head's line, and each
+    /// caret's head follows the drag (`headColumn`).
     public static func rectangle(in doc: NSString, anchor: Int, head: Int,
                                  anchorColumn: Int, headColumn: Int) -> CaretSet? {
         var start = LineCommands.lineStart(in: doc, at: min(anchor, head))

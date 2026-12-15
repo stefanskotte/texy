@@ -114,7 +114,7 @@ import Foundation
         #expect(store.settings.fontSize == 19)
     }
 
-    // MARK: Session font size (View → Bigger / Smaller / Actual Size)
+    // MARK: Session font size (View → Zoom In / Zoom Out / Actual Size)
 
     @Test func fontZoomIsForThisSessionOnly() throws {
         let (store, spy) = try makeStore(#"{"fontSize": 13}"#)

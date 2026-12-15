@@ -71,7 +71,7 @@ public enum MenuLayout {
     }
 }
 
-/// View → Bigger / Smaller: one point per step, within limits.
+/// View → Zoom In / Zoom Out: one point per step, within limits.
 public enum FontSizeStep {
     public static let minimum: Double = 6
     public static let maximum: Double = 72

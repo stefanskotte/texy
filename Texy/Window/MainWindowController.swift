@@ -587,7 +587,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let problem { statusBar.showMessage(problem) }
     }
 
-    /// View → Bigger / Smaller: for this session only (not written to settings.json), across all tabs.
+    /// View → Zoom In / Zoom Out: for this session only (not written to settings.json), across all tabs.
     func fontBigger() { settingsStore.setSessionFontSize(FontSizeStep.bigger(settings.fontSize)) }
     func fontSmaller() { settingsStore.setSessionFontSize(FontSizeStep.smaller(settings.fontSize)) }
     /// View → Actual Size: back to the saved size.

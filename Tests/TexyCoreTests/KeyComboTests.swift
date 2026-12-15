@@ -120,7 +120,12 @@ import Foundation
         #expect(spec(.tabGoto3)?.title == "Tab 3")
         #expect(spec(.agentOpen)?.title == "Ask Agent…")
         #expect(spec(.agentOpen)?.menu == .agent)
-        #expect(spec(.viewFontBigger)?.defaultKeys == [KeyCombo("cmd+=")!])
+        #expect(spec(.viewFontBigger)?.defaultKeys == [KeyCombo("cmd+plus")!, KeyCombo("cmd+=")!])
+        #expect(spec(.viewFontBigger)?.title == "Zoom In")
+        #expect(spec(.viewFontSmaller)?.title == "Zoom Out")
+        #expect(spec(.tabNext)?.defaultKeys == [KeyCombo("cmd+shift+]")!, KeyCombo("ctrl+tab")!])
+        #expect(spec(.tabPrevious)?.defaultKeys == [KeyCombo("cmd+shift+[")!, KeyCombo("ctrl+shift+tab")!])
+        #expect(KeyCombo("cmd+plus")!.menuKeyEquivalent.key == "+")
         #expect(spec(.lineMoveUp)?.defaultKeys == [KeyCombo("cmd+ctrl+up")!])
         #expect(spec(.appAbout)?.defaultKeys.isEmpty == true)
     }

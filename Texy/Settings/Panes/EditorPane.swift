@@ -69,7 +69,7 @@ final class EditorPane: SettingsPane, NSFontChanging {
     }
 
     override func refresh() {
-        let s = store.savedSettings   // the Settings window edits what's saved, not View → Bigger
+        let s = store.savedSettings   // the Settings window edits what's saved, not View → Zoom In
         let font = EditorFactory.font(named: s.fontName, size: s.fontSize)
         fontLabel.stringValue = "\(Self.displayName(of: font, settingsName: s.fontName)) \(Self.points(font.pointSize))"
         if tabSizeField.currentEditor() == nil { tabSizeField.integerValue = s.tabSize }   // not while typed into

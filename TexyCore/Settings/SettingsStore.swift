@@ -10,7 +10,7 @@ import Foundation
 ///   with the window that made the change).
 /// - A file with a syntax error is never overwritten: the change still applies in memory and `update`
 ///   returns the problem, so the user's half-finished hand edit survives.
-/// - View → Bigger / Smaller is a session-only font size (`setSessionFontSize`), never written. A saved
+/// - View → Zoom In / Zoom Out is a session-only font size (`setSessionFontSize`), never written. A saved
 ///   font size change (window or file) ends it.
 ///
 /// Not thread-safe: use it from one thread (the app's main thread).
@@ -25,7 +25,7 @@ public final class SettingsStore {
 
     /// What `settings.json` holds (or would hold, when it couldn't be written).
     public private(set) var savedSettings: Settings
-    /// View → Bigger / Smaller for this session; nil = the saved size.
+    /// View → Zoom In / Zoom Out for this session; nil = the saved size.
     public private(set) var sessionFontSize: Double?
 
     /// The settings in effect: the saved ones with the session font size.

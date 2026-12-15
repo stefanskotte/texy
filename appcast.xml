@@ -7,6 +7,22 @@
     <language>en</language>
     <!-- releases: newest first, added by scripts/publish-release.sh -->
     <item>
+      <title>Texy 0.1.4</title>
+      <pubDate>Tue, 15 Dec 2026 14:01:55 GMT</pubDate>
+      <sparkle:version>0.1.4</sparkle:version>
+      <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.4</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<p dir="auto">Zoom and tab shortcuts.</p>
+<ul dir="auto">
+<li>View → Bigger and Smaller are now Zoom In and Zoom Out. Zoom In uses ⌘+, so it works on keyboards where + has its own key (Danish, German, Nordic and others). ⌘= still works.</li>
+<li>⌃⇥ and ⌃⇧⇥ cycle through tabs, wrapping around at the ends. ⌘⇧] and ⌘⇧[ still work.</li>
+</ul>
+<p dir="auto">All of these can be changed in Settings → Key Bindings.</p>]]></description>
+      <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.4/Texy-0.1.4.dmg" length="3839791" type="application/x-apple-diskimage"
+                 sparkle:edSignature="HTrLU9LhU4maVPQsSQrIKfTbZ/Ui8A8z74dJL00o2+x/ZCGsBcB8IuMTBRdc32u2uq1urfsnbvj71oq3s/i5AQ=="/>
+    </item>
+    <item>
       <title>Texy 0.1.3</title>
       <pubDate>Wed, 09 Dec 2026 13:40:14 GMT</pubDate>
       <sparkle:version>0.1.3</sparkle:version>

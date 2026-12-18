@@ -52,9 +52,8 @@ enum EditorFactory {
         text.allowsDocumentBackgroundColorChange = false
         text.allowsImageEditing = false
 
-        // Find bar.
-        text.usesFindBar = true
-        text.isIncrementalSearchingEnabled = true
+        // Find: Texy's own bar (`FindBar`), not NSTextFinder's.
+        text.usesFindBar = false
 
         text.allowsUndo = true
 

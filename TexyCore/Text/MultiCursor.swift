@@ -507,6 +507,37 @@ extension MultiCursor {
         return out
     }
 
+    /// ⌃⌘G with the find bar open: a selection on every non-empty find match. Nil when there is none
+    /// or there are more than the limit.
+    public static func selectingMatches(_ matches: [NSRange]) -> CaretSet? {
+        let carets = matches.filter { $0.length > 0 }.map { Caret(anchor: $0.location, head: NSMaxRange($0)) }
+        guard !carets.isEmpty else { return nil }
+        return CaretSet(carets, primary: 0)
+    }
+
+    /// ⌘D with the find bar open: adds the next non-empty find match after the last caret, wrapping,
+    /// skipping matches that overlap a caret. When the only selection isn't a match itself, it is
+    /// replaced by the next match instead (a first ⌘D from a caret selects a match). Nil when no match
+    /// can be added.
+    public static func addingNextMatch(_ set: CaretSet, from matches: [NSRange]) -> CaretSet? {
+        let candidates = matches.filter { $0.length > 0 }
+        guard !candidates.isEmpty else { return nil }
+        let last = set.carets[set.carets.count - 1].range
+        if set.carets.count == 1, !candidates.contains(last) {
+            let next = candidates.first { $0.location >= last.location } ?? candidates[0]
+            return CaretSet([Caret(anchor: next.location, head: NSMaxRange(next))], primary: 0)
+        }
+        guard set.carets.count < CaretSet.limit else { return nil }
+        let from = NSMaxRange(last)
+        let start = candidates.firstIndex { $0.location >= from } ?? candidates.count
+        for k in 0..<candidates.count {
+            let m = candidates[(start + k) % candidates.count]
+            if caretOverlapping(m, in: set) != nil { continue }
+            return set.adding(Caret(anchor: m.location, head: NSMaxRange(m)))
+        }
+        return nil
+    }
+
     /// For each selection, an empty caret at the end of every line it touches (at the selection's end on
     /// the last one). Empty carets stay. Nil when the result would pass the limit.
     public static func splitIntoLines(_ set: CaretSet, in doc: NSString) -> CaretSet? {

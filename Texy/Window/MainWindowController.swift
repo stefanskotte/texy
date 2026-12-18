@@ -104,6 +104,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// closes and the window closing, so a run never outlives its tab.
     weak var agent: AgentController?
     var activeTextView: EditorTextView? { tabs.active?.view?.text }
+    /// Created on the first find command (never at launch).
+    private(set) var findBar: FindBar?
+    private var findFieldEditor: FindFieldEditor?
 
     init(settingsStore: SettingsStore, theme: Theme) {
         self.settingsStore = settingsStore
@@ -281,9 +284,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             old.view?.scroll.removeFromSuperview()
         }
         shownTab = tab
-        guard let tab, let window else { return removeHiddenTextNotice() }
+        guard let tab, let window else {
+            findBar?.attach(container: nil, scroll: nil, text: nil)
+            return removeHiddenTextNotice()
+        }
         onTabWillShow?(tab)
         showContent(of: tab, in: window)
+        findBar?.attach(container: content.editorContainer, scroll: tab.view?.scroll, text: tab.view?.text)
         window.isDocumentEdited = tab.isDirty
         tabDidChangeDocument(tab)
         onTabShown?(tab)
@@ -335,6 +342,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// one that may not be displayable. `setRightToLeftLine` then shows the editor or the notice.
     func dropEditor(of tab: Tab) {
         guard let text = tab.view?.text else { return }
+        if tab === shownTab { findBar?.attach(container: nil, scroll: nil, text: nil) }
         tab.captureViewState()
         NotificationCenter.default.removeObserver(self, name: nil, object: text)
         tab.dropView()
@@ -445,6 +453,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         editor.text.documentUndoManager = tab.undoManager
         editor.text.onOpenFiles = openFilesHandler
         editor.text.onUserInput = { [weak tab] in tab?.isTouched = true }
+        editor.text.onFind = { [weak self] action in self?.find(action) }
+        editor.text.validateFindAction = { [weak self, weak text = editor.text] action in
+            guard let self else { return false }
+            if let findBar = self.findBar { return findBar.validate(action) }
+            if action == .setSearchString { return (text?.selectedRange().length ?? 0) > 0 }
+            return true
+        }
+        editor.text.findMatches = { [weak self, weak text = editor.text] in
+            guard let text else { return nil }
+            return self?.findBar?.currentMatches(for: text)
+        }
         if tab.forceNoWrap { EditorFactory.applyWrap(false, to: editor) }
 
         let ruler = LineNumberRulerView(textView: editor.text, lines: tab.lines)
@@ -623,6 +642,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         for (_, view) in loadedEditors { view.text.onOpenFiles = handler }
     }
 
+    // MARK: Find
+
+    /// A Find menu command: creates the find bar on first use, on the active editor.
+    func find(_ action: NSTextFinder.Action) {
+        guard let view = tabs.active?.view else { return NSSound.beep() }
+        let bar = findBar ?? {
+            let bar = FindBar()
+            findBar = bar
+            return bar
+        }()
+        bar.attach(container: content.editorContainer, scroll: view.scroll, text: view.text)
+        bar.perform(action)
+    }
+
     // MARK: Go to Line
 
     func goToLine() {
@@ -651,6 +684,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         guard let tab = tabs.active, !tab.isLoading, !tab.isAgentLocked else { return nil }
         return tab.undoManager
+    }
+
+    /// The find bar's fields get an editor that sends Find menu commands (⌘G, ⌘E…) to the bar instead
+    /// of opening AppKit's find panel.
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        guard let findBar, let field = client as? NSTextField, field.superview?.superview?.superview is FindBarView else {
+            return nil
+        }
+        let editor = findFieldEditor ?? FindFieldEditor()
+        editor.onFind = { [weak findBar] action in findBar?.perform(action) }
+        findFieldEditor = editor
+        return editor
     }
 
     func windowWillClose(_ notification: Notification) {

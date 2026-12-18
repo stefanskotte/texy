@@ -545,6 +545,7 @@ extension EditorTextView {
     /// NSTextView enables Copy and Cut from the native selection (the primary) only; another caret may
     /// hold the selected text. They are disabled when no caret has any.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let find = validateFind(item) { return find }
         if let set = carets, item.action == #selector(copy(_:)) || item.action == #selector(cut(_:)) {
             guard set.carets.contains(where: { !$0.isEmpty }) else { return false }
             return item.action == #selector(copy(_:)) || canEditMulti
@@ -569,6 +570,7 @@ extension EditorTextView {
     /// The Undo and Redo menu items now target the editor: the window validates them and sets their
     /// titles, as it did when it was their target. Copy and Cut as in `validateUserInterfaceItem`.
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let find = validateFind(menuItem) { return find }
         if menuItem.action == #selector(undo(_:)) || menuItem.action == #selector(redo(_:)) {
             return window?.validateMenuItem(menuItem) ?? false
         }
@@ -627,11 +629,13 @@ extension EditorTextView {
 
     /// ⌘D.
     func addNextMatch() {
+        if let matches = findMatches?() { return applyAdded { MultiCursor.addingNextMatch($0, from: matches) } }
         applyAdded { MultiCursor.addNextMatch($0, in: document) }
     }
 
-    /// ⌃⌘G.
+    /// ⌃⌘G. With the find bar open: every match of its search (regex or not).
     func selectAllMatches() {
+        if let matches = findMatches?() { return applyAdded(MultiCursor.selectingMatches(matches)) }
         applyAdded { MultiCursor.selectAllMatches($0, in: document) }
     }
 
@@ -640,15 +644,33 @@ extension EditorTextView {
         applyAdded { MultiCursor.splitIntoLines($0, in: document) }
     }
 
-    /// The find bar and the Find menu work on the native selection: one caret first.
+    /// The Find menu goes to Texy's find bar (`FindBar`), which works on the native selection: one caret
+    /// first, except for the commands that only move between matches or show the bar.
     override func performFindPanelAction(_ sender: Any?) {
-        if carets != nil { collapseCarets() }
-        super.performFindPanelAction(sender)
+        performFind(sender)
     }
 
     override func performTextFinderAction(_ sender: Any?) {
-        if carets != nil { collapseCarets() }
-        super.performTextFinderAction(sender)
+        performFind(sender)
+    }
+
+    private func performFind(_ sender: Any?) {
+        guard let onFind, let action = Self.finderAction(sender) else { return NSSound.beep() }
+        onFind(action)
+    }
+
+    static func finderAction(_ sender: Any?) -> NSTextFinder.Action? {
+        guard let tag = (sender as? NSValidatedUserInterfaceItem)?.tag ?? (sender as? NSControl)?.tag else { return nil }
+        return NSTextFinder.Action(rawValue: tag)
+    }
+
+    /// Whether `item` is a find command, and if so whether it is enabled.
+    func validateFind(_ item: NSValidatedUserInterfaceItem) -> Bool? {
+        guard item.action == #selector(performFindPanelAction(_:)) || item.action == #selector(performTextFinderAction(_:)) else {
+            return nil
+        }
+        guard let action = Self.finderAction(item) else { return false }
+        return validateFindAction?(action) ?? (action == .showFindInterface || action == .showReplaceInterface)
     }
 
     // MARK: Mouse

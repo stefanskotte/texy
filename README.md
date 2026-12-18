@@ -41,7 +41,7 @@ Measured on an M1 Pro MacBook Pro with a Release build. See [docs/perf.md](docs/
 
 **Also:**
 - Notices when an open file changes on disk, and offers to reload it or keep your version.
-- The standard macOS find and replace bar, Go to Line, and duplicate, move and delete line commands.
+- Find and replace with optional regular expressions (Sublime Text syntax, off by default), Go to Line, and duplicate, move and delete line commands.
 - Word wrap, line numbers, font and size, and themes: System, Light, Dark, Paper and Midnight, or your own JSON theme.
 - Drag files onto the window or the Dock icon to open them.
 - Can be made the default app for text, CSV and log files in Settings → General.

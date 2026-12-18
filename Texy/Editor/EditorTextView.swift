@@ -29,6 +29,12 @@ final class EditorTextView: NSTextView {
     /// A keystroke or mouse click in the editor.
     var onUserInput: (() -> Void)?
 
+    /// Find menu commands, handled by the window's find bar (created on the first one).
+    var onFind: ((NSTextFinder.Action) -> Void)?
+    var validateFindAction: ((NSTextFinder.Action) -> Bool)?
+    /// The open find bar's matches in this text, for ⌘D and ⌃⌘G; nil when the bar is closed.
+    var findMatches: (() -> [NSRange]?)?
+
     // MARK: Multiple cursors (state; behaviour in EditorTextView+MultiCursor.swift)
 
     /// All carets while there is more than one; nil in single-cursor mode (the native selection is

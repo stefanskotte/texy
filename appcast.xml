@@ -7,6 +7,24 @@
     <language>en</language>
     <!-- releases: newest first, added by scripts/publish-release.sh -->
     <item>
+      <title>Texy 0.1.5</title>
+      <pubDate>Fri, 18 Dec 2026 23:10:26 GMT</pubDate>
+      <sparkle:version>0.1.5</sparkle:version>
+      <sparkle:shortVersionString>0.1.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/stefanskotte/texy/releases/tag/v0.1.5</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[<p dir="auto">Regular expressions in find and replace.</p>
+<ul dir="auto">
+<li>The find bar has a regular-expression toggle (.*, or ⌥⌘R). It is off by default and stays as you leave it. The syntax follows Sublime Text: ^ and $ match at every line, &lt; and &gt; are word boundaries, and replacements take <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="57661d6c576198823bfa5c61e839f768">$1, \1, $</math-renderer>{name}, $&amp;, \n, \t and the case changes \U, \L, \E, \u and \l.</li>
+<li>A match-case toggle (Aa, or ⌥⌘C), with matches highlighted and counted ("2 of 4").</li>
+<li>⌥Return in the find field puts a cursor on every match. While the bar is open, ⌘D and ⌃⌘G use its matches.</li>
+<li>Replace and Replace All are each one undo step. ⌥Return in the replace field replaces all.</li>
+<li>Large files are searched in the background, and a pattern that would take too long stops instead of freezing Texy. The bar loads the first time you use it, so launch is unchanged.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/stefanskotte/texy/releases/download/v0.1.5/Texy-0.1.5.dmg" length="3941496" type="application/x-apple-diskimage"
+                 sparkle:edSignature="ONENfZLcu3YGZ0DQBMEdxqdrhOIu43Ks5P8kwGKoBjYCEybSz0A7dHBvnh/0ORNigCI243hLSMMXuO/qyGP1DQ=="/>
+    </item>
+    <item>
       <title>Texy 0.1.4</title>
       <pubDate>Tue, 15 Dec 2026 14:01:55 GMT</pubDate>
       <sparkle:version>0.1.4</sparkle:version>
